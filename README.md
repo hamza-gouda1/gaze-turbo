@@ -1,5 +1,71 @@
 <!-- SPDX-FileCopyrightText: 2026 Gundu Labs -->
+<!-- SPDX-FileCopyrightText: 2026 Hamza Gouda -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# Gaze Turbo — Low-Latency Fork of Gaze
+
+**Gaze Turbo** is a performance-engineered fork of **[Gaze](https://github.com/GunduLabs/gaze)** focused on sub-second Linux IR facial authentication while preserving full upstream security boundaries, TPM-sealed template storage, keyring unlock support, and PAM/D-Bus wire compatibility.
+
+> [!IMPORTANT]
+> **Upstream Origin & License**: This repository is forked directly from **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** at release tag **`v0.5.3`** (commit `fe11635`) by **Gundu Labs**, preserving full Git history and licensed under the **[GNU General Public License v3.0 or later](LICENSE)** (`GPL-3.0-or-later`). All upstream components (`gaze`, `gaze-gui`, `pam_gaze.so`, `gaze-gnome-extension`, desktop integrations, and `com.gundulabs.Gaze` D-Bus protocol) remain compatible out of the box.
+
+## Optimizations in Gaze Turbo
+
+1. **Zero-Probe PipeWire V4L2 Resolution (`crates/gaze-vision/src/camera/source.rs`, `mod.rs`)**
+   - Resolves `pipewiresrc target-object=v4l2_input.*` directly via `/dev/v4l/by-path` and `VIDIOC_QUERYCAP` (`V4L2_CAP_VIDEO_CAPTURE`) before spawning `GstDeviceMonitor` or initializing `libcamera`.
+   - Defers `gstreamer::init()` out of direct V4L2 authentication paths, cutting per-unlock device setup from ~220 ms to ~5 ms.
+
+2. **Direct Linux V4L2 `mmap` IR Capture Backend (`crates/gaze-vision/src/camera/v4l2.rs`, `mod.rs`)**
+   - Captures uncompressed 8-bit `V4L2_PIX_FMT_GREY` IR streams directly via `VIDIOC_G_FMT`/`REQBUFS`/`MMAP`/`STREAMON` and `poll()`/`VIDIOC_DQBUF`, expanding grayscale pixels straight into horizontally mirrored `CV_8UC3` frames with instant `VIDIOC_STREAMOFF` teardown.
+   - Preserves `check_trusted_node` physical-device checks and falls back automatically to GStreamer (`v4l2src` / `libcamera`) for non-`GREY`, YUY2-quirk, or virtual bridge devices.
+
+3. **Active-IR Strobe Liveness & Verification Framing (`crates/gazed/src/liveness.rs`, `verify.rs`, `crates/gaze-vision/src/face.rs`)**
+   - Adds `IrStrobeTracker` to confirm physical 850 nm active-IR emitter modulation (`StrobeDark` vs `Lit` luminance delta ≥ 15), requiring 1 confirmed moving eye-landmark pair (vs 2 on non-strobing cameras) while still rejecting static photos/displays.
+   - Adds full-window cumulative eye-displacement checks so gentle natural micro-motion across 3+ frames passes instead of resetting on each pair.
+   - Relaxes verification-only bounding-box edge clipping margin (`1.5%`) while keeping strict `5.0%` centering/edge checks during enrollment (`add-face` / `refine-face`), preventing multi-second edge-clip stalls.
+
+4. **Multi-Core ONNX CPU Inference Threading (`crates/gaze-vision/src/inference/mod.rs`)**
+   - Scales ONNX Runtime intra-op CPU threads up to `4` (`available.clamp(1, 4)` instead of clamping to `2`).
+
+## Security & Compatibility Guarantees
+
+- **Trusted physical capture preserved**: Direct V4L2 `mmap` is used only after `resolve_privileged_node` + `check_trusted_node` verify a physical USB/PCI/ACPI camera node.
+- **Anti-spoofing preserved**: `liveness.enabled = true`, physical IR emitter strobe delta validation, and eye-motion checks remain active; `unlock_gnome_keyring` and TPM-sealed AES-256-GCM templates work without re-enrollment.
+- **Drop-in daemon replacement**: Side-by-side install at `/usr/local/bin/gazed` leaves the upstream apt/distro package intact at `/usr/bin/gazed`.
+
+## Measured Benchmarks
+
+Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX, UVC 1.50 strobing `GREY` 640×360 @ 15 fps IR camera `3277:0096`, `MemoryHigh=700M`, `MemoryMax=1G`):
+
+| Stage / Metric | Stock `gazed` v0.5.3 (IR-only) | Gaze Turbo |
+| --- | --- | --- |
+| `VerifyStart` target resolution (`libcamera` probe) | ~220 ms (spawns `libcamera v0.2.0` + `GstDeviceMonitor`) | **~5 ms** (0 `libcamera` probes) |
+| IR camera stream open (`v4l2src` vs direct V4L2 `mmap`) | ~250 ms | **~1.8 ms** (`Opened direct V4L2 IR camera`) |
+| Warm consecutive unlock (`gaze test`) | 777–896 ms (outliers up to 2019–4988 ms) | **580–878 ms** (1496 ms cold post-restart) |
+| Daemon memory / swap (`systemd`) | 95–135 MB RSS, 0 B swap (with 700M cap; 149 MB swap under stock 400M cap) | **94.8 MB** current, **0 B swap** |
+
+*(Note: ~229 ms of the remaining warm runtime is physical UVC IR sensor startup + initial hardware strobe dark-frame interval before the first lit frame arrives.)*
+
+## Build, Local Install & Rollback
+
+```bash
+# Build release daemon
+cargo build --release -p gazed
+
+# Build & install to /usr/local/bin/gazed with systemd drop-in override (preserves /usr/bin/gazed)
+./scripts/install-local.sh
+
+# Verify active binary, memory usage, and configuration
+systemctl show gazed -p ActiveState -p ExecStart -p MemoryCurrent -p MemorySwapCurrent
+gaze doctor --verbose
+
+# Roll back cleanly to stock /usr/bin/gazed at any time
+./scripts/rollback-stock.sh
+```
+
+---
+
+## Upstream Gaze Documentation
 
 <div align="center">
 

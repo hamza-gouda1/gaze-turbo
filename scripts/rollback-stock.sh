@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Hamza Gouda
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Reverts systemd's gazed service back to the packaged /usr/bin/gazed binary
+# and removes /usr/local/bin/gazed.
+
+set -euo pipefail
+
+BIN_DEST="/usr/local/bin/gazed"
+OVERRIDE_DIR="/etc/systemd/system/gazed.service.d"
+OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
+
+REMOVE_OVERRIDE=0
+for arg in "$@"; do
+    case "$arg" in
+        --remove-override)
+            REMOVE_OVERRIDE=1
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--remove-override]"
+            echo "Removes /usr/local/bin/gazed and reverts gazed.service to stock /usr/bin/gazed."
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg" >&2
+            exit 1
+            ;;
+    esac
+done
+
+TMP_OVERRIDE=""
+cleanup() {
+    if [ -n "$TMP_OVERRIDE" ]; then
+        rm -f "$TMP_OVERRIDE"
+    fi
+}
+trap cleanup EXIT
+
+if [ "$REMOVE_OVERRIDE" -eq 1 ]; then
+    ROLLBACK_CMD="rm -f '$BIN_DEST' '$OVERRIDE_FILE' && systemctl daemon-reload && systemctl restart gazed"
+else
+    TMP_OVERRIDE="$(mktemp)"
+    cat > "$TMP_OVERRIDE" <<'EOF'
+[Service]
+MemoryHigh=700M
+MemoryMax=1G
+EOF
+    ROLLBACK_CMD="rm -f '$BIN_DEST' && \
+install -d -m 0755 -o root -g root '$OVERRIDE_DIR' && \
+install -m 0644 -o root -g root '$TMP_OVERRIDE' '$OVERRIDE_FILE' && \
+systemctl daemon-reload && \
+systemctl restart gazed"
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+    sh -c "$ROLLBACK_CMD"
+elif command -v pkexec >/dev/null 2>&1; then
+    pkexec sh -c "$ROLLBACK_CMD"
+else
+    sudo sh -c "$ROLLBACK_CMD"
+fi
+
+echo "Rolled back gazed to stock /usr/bin/gazed."
