@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
+// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
@@ -1124,6 +1125,7 @@ impl AuthDaemon {
                         let mut checker = FaceChecker::new(detector_arc, &config_clone, Spectrum::Ir, false)
                             .with_orientation(orientation_clone);
                         let mut dark_gate = IrDarkFrameGate::new(config_clone.cameras.dark_luma_threshold);
+                        let mut strobe_tracker = crate::liveness::IrStrobeTracker::default();
                         let mut logged_lit_luma = false;
                         let mut logged_dark_luma = false;
                         let mut landmark_seq: Vec<[(f32, f32); 5]> = Vec::new();
@@ -1139,6 +1141,7 @@ impl AuthDaemon {
                             emitter.stream_started();
 
                             let (frame_kind, luma) = dark_gate.classify_with_luma(&frame);
+                            strobe_tracker.observe(frame_kind, luma);
                             tracing::debug!(
                                 mean_luma = luma,
                                 threshold = config_clone.cameras.dark_luma_threshold,
@@ -1290,13 +1293,16 @@ impl AuthDaemon {
                                                 &motion,
                                             );
                                         } else {
+                                            let min_pairs = strobe_tracker.required_motion_pairs();
                                             liveness_passed = crate::liveness::motion_confirms_live(
                                                 &motion,
-                                                crate::liveness::MIN_MOTION_PAIRS,
+                                                min_pairs,
                                             );
                                         }
 
                                         tracing::debug!(
+                                            strobe_confirmed = strobe_tracker.strobe_confirmed(),
+                                            strobe_delta = ?strobe_tracker.luma_delta(),
                                             "Liveness checked (IR): scores={:?}, motion={:?}, overall={}",
                                             ir_live_scores,
                                             motion,

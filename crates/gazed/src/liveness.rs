@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
+// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use image::imageops::{FilterType, crop_imm, resize};
@@ -313,6 +314,9 @@ pub fn crop_face(
 }
 
 pub const MIN_EYE_MOTION_RATIO: f32 = 0.02;
+pub const MIN_MOTION_PAIRS: usize = 2;
+pub const STROBE_MIN_MOTION_PAIRS: usize = 1;
+pub const MIN_STROBE_LUMA_DELTA: u8 = 15;
 
 #[derive(Debug, Clone)]
 pub struct EyeMotion {
@@ -320,6 +324,52 @@ pub struct EyeMotion {
     #[allow(dead_code)]
     pub motion_ratio: f32,
     pub pairs: usize,
+}
+
+/// Tracks active-IR emitter strobe modulation (`StrobeDark` vs `Lit`) to verify live
+/// physical illumination reflectance before reducing the required eye-motion frame pairs.
+#[derive(Debug, Default, Clone)]
+pub struct IrStrobeTracker {
+    min_dark_luma: Option<u8>,
+    max_lit_luma: Option<u8>,
+}
+
+impl IrStrobeTracker {
+    pub fn observe(&mut self, kind: gaze_vision::face::IrFrameKind, luma: u8) {
+        match kind {
+            gaze_vision::face::IrFrameKind::StrobeDark => {
+                self.min_dark_luma = Some(self.min_dark_luma.map_or(luma, |prev| prev.min(luma)));
+            }
+            gaze_vision::face::IrFrameKind::Lit => {
+                self.max_lit_luma = Some(self.max_lit_luma.map_or(luma, |prev| prev.max(luma)));
+            }
+            gaze_vision::face::IrFrameKind::EmitterDark => {}
+        }
+    }
+
+    pub fn luma_delta(&self) -> Option<u8> {
+        Some(self.max_lit_luma?.saturating_sub(self.min_dark_luma?))
+    }
+
+    pub fn strobe_confirmed(&self) -> bool {
+        self.luma_delta()
+            .is_some_and(|delta| delta >= MIN_STROBE_LUMA_DELTA)
+    }
+
+    pub fn required_motion_pairs(&self) -> usize {
+        if self.strobe_confirmed() {
+            STROBE_MIN_MOTION_PAIRS
+        } else {
+            MIN_MOTION_PAIRS
+        }
+    }
+}
+
+fn eye_pair_motion_ratio(a: &[(f32, f32); 5], b: &[(f32, f32); 5]) -> Option<f32> {
+    let dist = |p: (f32, f32), q: (f32, f32)| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+    let motion = (dist(a[0], b[0]) + dist(a[1], b[1])) / 2.0;
+    let ipd = (dist(a[0], a[1]) + dist(b[0], b[1])) / 2.0;
+    (ipd > f32::EPSILON).then(|| motion / ipd)
 }
 
 pub fn eye_motion_is_live(landmarks: &[[(f32, f32); 5]], min_ratio: Option<f32>) -> EyeMotion {
@@ -337,23 +387,25 @@ pub fn eye_motion_is_live(landmarks: &[[(f32, f32); 5]], min_ratio: Option<f32>)
         return neutral;
     }
 
-    let dist = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
-
     // Divide displacement by eye separation to make it independent of face size. Keep the
-    // strongest pair so later still frames cannot erase motion already seen in this window.
-    let (pairs, motion_ratio) = landmarks
+    // strongest consecutive displacement plus full-window net drift so gentle monotonic motion
+    // is not discarded when individual frame steps sit just below threshold.
+    let (pairs, mut motion_ratio) = landmarks
         .windows(2)
-        .filter_map(|pair| {
-            let motion = (dist(pair[0][0], pair[1][0]) + dist(pair[0][1], pair[1][1])) / 2.0;
-            let ipd = (dist(pair[0][0], pair[0][1]) + dist(pair[1][0], pair[1][1])) / 2.0;
-            (ipd > f32::EPSILON).then(|| motion / ipd)
-        })
+        .filter_map(|pair| eye_pair_motion_ratio(&pair[0], &pair[1]))
         .fold((0, 0.0_f32), |(pairs, max_ratio), ratio| {
             (pairs + 1, max_ratio.max(ratio))
         });
 
     if pairs == 0 {
         return neutral;
+    }
+
+    if landmarks.len() >= 3
+        && let Some(span_ratio) =
+            eye_pair_motion_ratio(&landmarks[0], &landmarks[landmarks.len() - 1])
+    {
+        motion_ratio = motion_ratio.max(span_ratio);
     }
 
     EyeMotion {
@@ -366,8 +418,6 @@ pub fn eye_motion_is_live(landmarks: &[[(f32, f32); 5]], min_ratio: Option<f32>)
 pub fn confirmed_static(motion: &EyeMotion) -> bool {
     motion.pairs >= MIN_MOTION_PAIRS && !motion.live
 }
-
-pub const MIN_MOTION_PAIRS: usize = 2;
 
 pub fn motion_confirms_live(motion: &EyeMotion, min_pairs: usize) -> bool {
     motion.pairs >= min_pairs && motion.live
@@ -713,5 +763,80 @@ mod tests {
         ];
         assert!(!eye_motion_is_live(&seq, Some(5.0)).live);
         assert!(eye_motion_is_live(&seq, Some(0.01)).live);
+    }
+
+    #[test]
+    fn gradual_drift_across_frames_reads_as_live() {
+        // Each step is 0.5px on IPD=40 (0.0125 < 0.02), while net 2-step drift is 1.0px (0.025 >= 0.02).
+        let seq = vec![
+            eyes((100.0, 50.0), (140.0, 50.0)),
+            eyes((100.5, 50.0), (140.5, 50.0)),
+            eyes((101.0, 50.0), (141.0, 50.0)),
+        ];
+        let motion = eye_motion_is_live(&seq, None);
+        assert!(motion.live);
+        assert!(motion_confirms_live(&motion, MIN_MOTION_PAIRS));
+    }
+
+    #[test]
+    fn ir_strobe_tracker_requires_both_dark_and_lit_frames_with_sufficient_delta() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        assert!(!tracker.strobe_confirmed());
+        assert_eq!(tracker.required_motion_pairs(), MIN_MOTION_PAIRS);
+
+        // Non-strobing camera (only Lit frames) stays at MIN_MOTION_PAIRS.
+        tracker.observe(IrFrameKind::Lit, 120);
+        assert!(!tracker.strobe_confirmed());
+        assert_eq!(tracker.required_motion_pairs(), MIN_MOTION_PAIRS);
+
+        // Insufficient strobe contrast also stays strict.
+        let mut weak = IrStrobeTracker::default();
+        weak.observe(IrFrameKind::StrobeDark, 2);
+        weak.observe(IrFrameKind::Lit, 10);
+        assert_eq!(weak.luma_delta(), Some(8));
+        assert!(!weak.strobe_confirmed());
+        assert_eq!(weak.required_motion_pairs(), MIN_MOTION_PAIRS);
+
+        // Confirmed hardware strobe modulation drops required pairs to 1.
+        tracker.observe(IrFrameKind::StrobeDark, 0);
+        assert_eq!(tracker.luma_delta(), Some(120));
+        assert!(tracker.strobe_confirmed());
+        assert_eq!(tracker.required_motion_pairs(), STROBE_MIN_MOTION_PAIRS);
+    }
+
+    #[test]
+    fn ir_strobe_liveness_accepts_two_moving_frames_and_rejects_static_spoofs() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        tracker.observe(IrFrameKind::StrobeDark, 0);
+        tracker.observe(IrFrameKind::Lit, 65);
+        assert_eq!(tracker.required_motion_pairs(), 1);
+
+        let moving_two = eye_motion_is_live(
+            &[
+                eyes((100.0, 50.0), (140.0, 50.0)),
+                eyes((101.2, 50.8), (141.0, 50.6)),
+            ],
+            None,
+        );
+        assert!(motion_confirms_live(
+            &moving_two,
+            tracker.required_motion_pairs()
+        ));
+
+        let still_two = eye_motion_is_live(
+            &[
+                eyes((100.0, 50.0), (140.0, 50.0)),
+                eyes((100.0, 50.0), (140.0, 50.0)),
+            ],
+            None,
+        );
+        assert!(!motion_confirms_live(
+            &still_two,
+            tracker.required_motion_pairs()
+        ));
     }
 }
