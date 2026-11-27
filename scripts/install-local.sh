@@ -33,6 +33,16 @@ for arg in "$@"; do
     esac
 done
 
+run_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v pkexec >/dev/null 2>&1; then
+        pkexec "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 if [ "$SKIP_BUILD" -eq 0 ]; then
     echo "Building release gazed binary..."
     cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" -p gazed
@@ -54,18 +64,12 @@ ExecStart=
 ExecStart=$BIN_DEST
 EOF
 
-INSTALL_CMD="install -D -m 0755 -o root -g root '$BIN_SRC' '$BIN_DEST' && \
-install -d -m 0755 -o root -g root '$OVERRIDE_DIR' && \
-install -m 0644 -o root -g root '$TMP_OVERRIDE' '$OVERRIDE_FILE' && \
-systemctl daemon-reload && \
-systemctl restart gazed"
-
-if [ "$(id -u)" -eq 0 ]; then
-    sh -c "$INSTALL_CMD"
-elif command -v pkexec >/dev/null 2>&1; then
-    pkexec sh -c "$INSTALL_CMD"
-else
-    sudo sh -c "$INSTALL_CMD"
-fi
+run_root sh -c '
+    install -D -m 0755 -o root -g root "$1" "$2" &&
+    install -d -m 0755 -o root -g root "$3" &&
+    install -m 0644 -o root -g root "$4" "$5" &&
+    systemctl daemon-reload &&
+    systemctl restart gazed
+' _ "$BIN_SRC" "$BIN_DEST" "$OVERRIDE_DIR" "$TMP_OVERRIDE" "$OVERRIDE_FILE"
 
 echo "Installed Gaze Turbo daemon to $BIN_DEST and restarted gazed."

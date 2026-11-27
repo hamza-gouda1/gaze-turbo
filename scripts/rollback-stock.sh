@@ -29,6 +29,16 @@ for arg in "$@"; do
     esac
 done
 
+run_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v pkexec >/dev/null 2>&1; then
+        pkexec "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 TMP_OVERRIDE=""
 cleanup() {
     if [ -n "$TMP_OVERRIDE" ]; then
@@ -38,7 +48,11 @@ cleanup() {
 trap cleanup EXIT
 
 if [ "$REMOVE_OVERRIDE" -eq 1 ]; then
-    ROLLBACK_CMD="rm -f '$BIN_DEST' '$OVERRIDE_FILE' && systemctl daemon-reload && systemctl restart gazed"
+    run_root sh -c '
+        rm -f "$1" "$2" &&
+        systemctl daemon-reload &&
+        systemctl restart gazed
+    ' _ "$BIN_DEST" "$OVERRIDE_FILE"
 else
     TMP_OVERRIDE="$(mktemp)"
     cat > "$TMP_OVERRIDE" <<'EOF'
@@ -46,19 +60,13 @@ else
 MemoryHigh=700M
 MemoryMax=1G
 EOF
-    ROLLBACK_CMD="rm -f '$BIN_DEST' && \
-install -d -m 0755 -o root -g root '$OVERRIDE_DIR' && \
-install -m 0644 -o root -g root '$TMP_OVERRIDE' '$OVERRIDE_FILE' && \
-systemctl daemon-reload && \
-systemctl restart gazed"
-fi
-
-if [ "$(id -u)" -eq 0 ]; then
-    sh -c "$ROLLBACK_CMD"
-elif command -v pkexec >/dev/null 2>&1; then
-    pkexec sh -c "$ROLLBACK_CMD"
-else
-    sudo sh -c "$ROLLBACK_CMD"
+    run_root sh -c '
+        rm -f "$1" &&
+        install -d -m 0755 -o root -g root "$2" &&
+        install -m 0644 -o root -g root "$3" "$4" &&
+        systemctl daemon-reload &&
+        systemctl restart gazed
+    ' _ "$BIN_DEST" "$OVERRIDE_DIR" "$TMP_OVERRIDE" "$OVERRIDE_FILE"
 fi
 
 echo "Rolled back gazed to stock /usr/bin/gazed."

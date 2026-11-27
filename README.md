@@ -39,10 +39,10 @@ Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX, UVC 1.50 st
 
 | Stage / Metric | Stock `gazed` v0.5.3 (IR-only) | Gaze Turbo |
 | --- | --- | --- |
-| `VerifyStart` target resolution (`libcamera` probe) | ~220 ms (spawns `libcamera v0.2.0` + `GstDeviceMonitor`) | **~5 ms** (0 `libcamera` probes) |
-| IR camera stream open (`v4l2src` vs direct V4L2 `mmap`) | ~250 ms | **~1.8 ms** (`Opened direct V4L2 IR camera`) |
+| `VerifyStart` target resolution (`Face auth requested` → `VerifyStart`) | ~220 ms (spawns `libcamera v0.2.0` + `GstDeviceMonitor`) | **~5 ms** (0 `libcamera` probes) |
+| Camera open → first lit IR frame | ~267 ms (GStreamer `v4l2src` + `decodebin` + `videoconvert` + `videoscale`) | **~231 ms** (~1.8 ms direct V4L2 `mmap` open + ~229 ms UVC sensor/strobe warmup; native 640×360, <1 ms teardown) |
 | Warm consecutive unlock (`gaze test`) | 777–896 ms (outliers up to 2019–4988 ms) | **580–878 ms** (1496 ms cold post-restart) |
-| Daemon memory / swap (`systemd`) | 95–135 MB RSS, 0 B swap (with 700M cap; 149 MB swap under stock 400M cap) | **94.8 MB** current, **0 B swap** |
+| Daemon memory / swap (`systemd`) | 135 MB peak (149 MB swap under stock 400M cap) | **94.8 MB** current, **0 B swap** (with 700M cap) |
 
 *(Note: ~229 ms of the remaining warm runtime is physical UVC IR sensor startup + initial hardware strobe dark-frame interval before the first lit frame arrives.)*
 
