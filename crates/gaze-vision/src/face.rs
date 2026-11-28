@@ -841,10 +841,7 @@ mod tests {
             geometry_status(near_top, 640.0, 480.0, true, 0.25),
             Some(CaptureStatus::Clipped)
         );
-        assert_eq!(
-            geometry_status(near_top, 640.0, 480.0, false, 0.25),
-            None
-        );
+        assert_eq!(geometry_status(near_top, 640.0, 480.0, false, 0.25), None);
     }
 
     #[test]
