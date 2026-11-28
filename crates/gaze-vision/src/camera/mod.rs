@@ -67,6 +67,32 @@ pub(super) enum FramePoll {
     Ended,
 }
 
+pub enum IrSample {
+    Lit { frame: Mat, luma: u8 },
+    Dark { luma: u8 },
+}
+
+pub struct PrewarmedIrCamera {
+    camera: v4l2::V4l2IrCamera,
+    node: String,
+    frame_size: Option<(u32, u32)>,
+    opened_at: std::time::Instant,
+}
+
+impl PrewarmedIrCamera {
+    pub fn node(&self) -> &str {
+        &self.node
+    }
+
+    pub fn opened_at(&self) -> std::time::Instant {
+        self.opened_at
+    }
+
+    pub(super) fn matches(&self, node: &str, frame_size: Option<(u32, u32)>) -> bool {
+        self.node == node && self.camera.node() == node && self.frame_size == frame_size
+    }
+}
+
 /// An open connection to one user's PipeWire socket, passed to `pipewiresrc` as `fd=` because
 /// its `pw_core` cache is keyed on that fd: the shared default `-1` would merge two sessions.
 pub struct PipeWireSession(UnixStream);
@@ -433,6 +459,74 @@ impl Camera {
         frame_size: Option<(u32, u32)>,
         bridge: Option<gaze_core::config::BridgeSource<'_>>,
     ) -> anyhow::Result<Self> {
+        Self::open_ir_privileged_with_prewarm(camera_source, frame_size, bridge, None)
+    }
+
+    pub fn prewarm_ir_privileged(
+        camera_source: &str,
+        frame_size: Option<(u32, u32)>,
+        bridge: Option<gaze_core::config::BridgeSource<'_>>,
+    ) -> anyhow::Result<PrewarmedIrCamera> {
+        if parse_libcamera_spec(camera_source).is_some()
+            || pipewire_libcamera_target(camera_source).is_some()
+        {
+            anyhow::bail!("libcamera sources do not support V4L2 wake prewarm");
+        }
+        let opt_in = gaze_core::config::NonphysicalRgbOptIn::default();
+        let node =
+            resolve_privileged_node(camera_source, false, opt_in.enabled).ok_or_else(|| {
+                anyhow::anyhow!("cannot resolve privileged IR node for {camera_source:?}")
+            })?;
+        check_trusted_node(&node, bridge, opt_in)?;
+        anyhow::ensure!(
+            !node_requires_forced_ir_yuy2(&node, false),
+            "{node} requires YUY2 quirk and cannot prewarm direct GREY capture"
+        );
+        let cam = v4l2::V4l2IrCamera::open(&node, frame_size)?;
+        info!(
+            node = %node,
+            width = cam.width(),
+            height = cam.height(),
+            fps = cam.fps(),
+            "Pre-warmed direct V4L2 IR camera"
+        );
+        Ok(PrewarmedIrCamera {
+            camera: cam,
+            node,
+            frame_size,
+            opened_at: std::time::Instant::now(),
+        })
+    }
+
+    pub fn open_ir_privileged_with_prewarm(
+        camera_source: &str,
+        frame_size: Option<(u32, u32)>,
+        bridge: Option<gaze_core::config::BridgeSource<'_>>,
+        prewarmed: Option<PrewarmedIrCamera>,
+    ) -> anyhow::Result<Self> {
+        if let Some(mut warm) = prewarmed
+            && parse_libcamera_spec(camera_source).is_none()
+            && pipewire_libcamera_target(camera_source).is_none()
+        {
+            let opt_in = gaze_core::config::NonphysicalRgbOptIn::default();
+            if let Some(node) = resolve_privileged_node(camera_source, false, opt_in.enabled)
+                && check_trusted_node(&node, bridge, opt_in).is_ok()
+                && !node_requires_forced_ir_yuy2(&node, false)
+                && warm.matches(&node, frame_size)
+            {
+                let drained = warm.camera.drain_stale_frames();
+                info!(
+                    node = %node,
+                    drained,
+                    warm_age_ms = warm.opened_at.elapsed().as_millis() as u64,
+                    "Adopted pre-warmed direct V4L2 IR camera"
+                );
+                return Ok(Self {
+                    backend: CameraBackend::V4l2Ir(warm.camera),
+                    stream_error: None,
+                });
+            }
+        }
         Self::open_privileged_kind(
             camera_source,
             false,
@@ -849,6 +943,41 @@ impl Camera {
                 FramePoll::Frame(frame) => return Some(frame),
                 FramePoll::Timeout => {}
                 FramePoll::Ended => return None,
+            }
+        }
+
+        None
+    }
+
+    pub fn next_ir_sample_interruptible(
+        &mut self,
+        stop: &AtomicBool,
+        dark_luma_threshold: u8,
+    ) -> Option<IrSample> {
+        while !stop.load(Ordering::Relaxed) {
+            match &mut self.backend {
+                CameraBackend::V4l2Ir(v4l2) => {
+                    match v4l2.poll_ir_sample(
+                        INTERRUPTIBLE_POLL_TIMEOUT_MS as i32,
+                        dark_luma_threshold,
+                        &mut self.stream_error,
+                    ) {
+                        v4l2::IrSamplePoll::Lit(frame, luma) => {
+                            return Some(IrSample::Lit { frame, luma });
+                        }
+                        v4l2::IrSamplePoll::Dark(luma) => return Some(IrSample::Dark { luma }),
+                        v4l2::IrSamplePoll::Timeout => {}
+                        v4l2::IrSamplePoll::Ended => return None,
+                    }
+                }
+                CameraBackend::GStreamer(_) => {
+                    let frame = self.next_interruptible(stop)?;
+                    let luma = crate::face::frame_mean_luma(&frame).unwrap_or(0);
+                    if luma < dark_luma_threshold {
+                        return Some(IrSample::Dark { luma });
+                    }
+                    return Some(IrSample::Lit { frame, luma });
+                }
             }
         }
 

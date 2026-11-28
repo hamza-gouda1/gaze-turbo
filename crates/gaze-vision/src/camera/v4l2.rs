@@ -228,6 +228,47 @@ fn format_fourcc(fourcc: u32) -> String {
     }
 }
 
+/// Computes mean luminance directly from an 8-bit `GREY` buffer without allocating a BGR `Mat`.
+pub(super) fn grey_mean_luma(
+    src: &[u8],
+    width: usize,
+    height: usize,
+    bytesperline: usize,
+) -> anyhow::Result<u8> {
+    anyhow::ensure!(width > 0 && height > 0, "Empty GREY video frame");
+    anyhow::ensure!(
+        bytesperline >= width,
+        "GREY bytesperline ({bytesperline}) is smaller than frame width ({width})"
+    );
+    let required = bytesperline
+        .checked_mul(height)
+        .ok_or_else(|| anyhow::anyhow!("GREY frame size overflow"))?;
+    anyhow::ensure!(
+        src.len() >= required,
+        "GREY frame buffer ({} bytes) is smaller than declared frame ({required} bytes)",
+        src.len()
+    );
+
+    let total: u64 = (0..height)
+        .map(|y| {
+            let row_start = y * bytesperline;
+            src[row_start..row_start + width]
+                .iter()
+                .map(|&v| u64::from(v))
+                .sum::<u64>()
+        })
+        .sum();
+    let pixel_count = (width * height) as u64;
+    Ok((total / pixel_count) as u8)
+}
+
+pub(super) enum IrSamplePoll {
+    Lit(Mat, u8),
+    Dark(u8),
+    Timeout,
+    Ended,
+}
+
 /// Converts a planar 8-bit `GREY` frame directly into a horizontally mirrored packed
 /// 8-bit 3-channel BGR `Mat` (`[v, v, v]`), matching GStreamer + OpenCV's orientation.
 pub(super) fn grey_to_mirrored_bgr_mat(
@@ -463,11 +504,40 @@ impl V4l2IrCamera {
         self.fps
     }
 
-    pub(super) fn poll_frame(
+    pub(super) fn node(&self) -> &str {
+        &self.node
+    }
+
+    /// Drains any frames queued before verification starts so pre-warmed streams cannot
+    /// replay an older buffered capture.
+    pub(super) fn drain_stale_frames(&mut self) -> usize {
+        let fd = self.file.as_raw_fd();
+        let mut drained = 0;
+        for _ in 0..self.buffers.len() {
+            let mut buf = V4l2Buffer {
+                type_: V4L2_BUF_TYPE_VIDEO_CAPTURE,
+                memory: V4L2_MEMORY_MMAP,
+                ..Default::default()
+            };
+            match xioctl(fd, VIDIOC_DQBUF, &mut buf) {
+                Ok(()) => {
+                    drained += 1;
+                    if xioctl(fd, VIDIOC_QBUF, &mut buf).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        drained
+    }
+
+    fn poll_dequeued<T>(
         &mut self,
         timeout_ms: i32,
         stream_error: &mut Option<String>,
-    ) -> FramePoll {
+        convert: impl FnOnce(&[u8], usize, usize, usize) -> anyhow::Result<T>,
+    ) -> Result<Option<T>, ()> {
         let fd = self.file.as_raw_fd();
         let mut pfd = libc::pollfd {
             fd,
@@ -483,19 +553,19 @@ impl V4l2IrCamera {
             let err = std::io::Error::last_os_error();
             if err.kind() != std::io::ErrorKind::Interrupted {
                 *stream_error = Some(format!("V4L2 poll failed on {}: {err}", self.node));
-                return FramePoll::Ended;
+                return Err(());
             }
         };
 
         if ready == 0 {
-            return FramePoll::Timeout;
+            return Ok(None);
         }
         if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             *stream_error = Some(format!(
                 "V4L2 device {} reported stream error/disconnect",
                 self.node
             ));
-            return FramePoll::Ended;
+            return Err(());
         }
 
         let mut buf = V4l2Buffer {
@@ -505,10 +575,10 @@ impl V4l2IrCamera {
         };
         if let Err(err) = xioctl(fd, VIDIOC_DQBUF, &mut buf) {
             if err.raw_os_error() == Some(libc::EAGAIN) {
-                return FramePoll::Timeout;
+                return Ok(None);
             }
             *stream_error = Some(format!("VIDIOC_DQBUF failed on {}: {err}", self.node));
-            return FramePoll::Ended;
+            return Err(());
         }
 
         let frame_result = if buf.flags & V4L2_BUF_FLAG_ERROR != 0 {
@@ -520,7 +590,7 @@ impl V4l2IrCamera {
             } else {
                 raw.len()
             };
-            grey_to_mirrored_bgr_mat(
+            convert(
                 &raw[..valid_len],
                 self.width as usize,
                 self.height as usize,
@@ -535,15 +605,56 @@ impl V4l2IrCamera {
 
         if let Err(err) = xioctl(fd, VIDIOC_QBUF, &mut buf) {
             *stream_error = Some(format!("VIDIOC_QBUF failed on {}: {err}", self.node));
-            return FramePoll::Ended;
+            return Err(());
         }
 
         match frame_result {
-            Ok(mat) => FramePoll::Frame(mat),
+            Ok(value) => Ok(Some(value)),
             Err(err) => {
                 warn!("Dropping V4L2 IR frame: {err:#}");
-                FramePoll::Timeout
+                Ok(None)
             }
+        }
+    }
+
+    pub(super) fn poll_frame(
+        &mut self,
+        timeout_ms: i32,
+        stream_error: &mut Option<String>,
+    ) -> FramePoll {
+        match self.poll_dequeued(timeout_ms, stream_error, grey_to_mirrored_bgr_mat) {
+            Ok(Some(mat)) => FramePoll::Frame(mat),
+            Ok(None) => FramePoll::Timeout,
+            Err(()) => FramePoll::Ended,
+        }
+    }
+
+    pub(super) fn poll_ir_sample(
+        &mut self,
+        timeout_ms: i32,
+        dark_luma_threshold: u8,
+        stream_error: &mut Option<String>,
+    ) -> IrSamplePoll {
+        enum RawSample {
+            Lit(Mat, u8),
+            Dark(u8),
+        }
+        match self.poll_dequeued(
+            timeout_ms,
+            stream_error,
+            |raw, width, height, bytesperline| {
+                let luma = grey_mean_luma(raw, width, height, bytesperline)?;
+                if luma < dark_luma_threshold {
+                    return Ok(RawSample::Dark(luma));
+                }
+                let mat = grey_to_mirrored_bgr_mat(raw, width, height, bytesperline)?;
+                Ok(RawSample::Lit(mat, luma))
+            },
+        ) {
+            Ok(Some(RawSample::Lit(mat, luma))) => IrSamplePoll::Lit(mat, luma),
+            Ok(Some(RawSample::Dark(luma))) => IrSamplePoll::Dark(luma),
+            Ok(None) => IrSamplePoll::Timeout,
+            Err(()) => IrSamplePoll::Ended,
         }
     }
 }
@@ -598,5 +709,24 @@ mod tests {
         assert!(grey_to_mirrored_bgr_mat(&[1, 2, 3], 0, 1, 1).is_err());
         assert!(grey_to_mirrored_bgr_mat(&[1, 2, 3], 4, 1, 3).is_err());
         assert!(grey_to_mirrored_bgr_mat(&[1, 2, 3], 2, 2, 2).is_err());
+    }
+
+    #[test]
+    fn grey_mean_luma_handles_padding_and_matches_bt601_grey() {
+        // Row 0: [0, 50, 100 | pad=255]
+        // Row 1: [150, 200, 250 | pad=255]
+        // Exact mean of [0, 50, 100, 150, 200, 250] = 750 / 6 = 125.
+        let raw = [0u8, 50, 100, 255, 150, 200, 250, 255];
+        let luma = grey_mean_luma(&raw, 3, 2, 4).unwrap();
+        let mat = grey_to_mirrored_bgr_mat(&raw, 3, 2, 4).unwrap();
+        assert_eq!(luma, 125);
+        assert_eq!(luma, crate::face::frame_mean_luma(&mat).unwrap());
+    }
+
+    #[test]
+    fn grey_mean_luma_rejects_invalid_buffers() {
+        assert!(grey_mean_luma(&[1, 2, 3], 0, 1, 1).is_err());
+        assert!(grey_mean_luma(&[1, 2, 3], 4, 1, 3).is_err());
+        assert!(grey_mean_luma(&[1, 2, 3], 2, 2, 2).is_err());
     }
 }
