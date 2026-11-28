@@ -120,12 +120,14 @@ trap cleanup EXIT
     echo "ExecStart=$BIN_DEST"
 } > "$TMP_OVERRIDE"
 
+UDEVADM_BIN="$(command -v udevadm || printf '%s' /usr/bin/udevadm)"
 if [ -n "$USB_VID" ]; then
     TMP_UDEV="$(mktemp)"
     cat > "$TMP_UDEV" <<EOF
 # SPDX-FileCopyrightText: 2026 Hamza Gouda
 # SPDX-License-Identifier: GPL-3.0-or-later
-ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="$USB_VID", ATTR{idProduct}=="$USB_PID", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="$USB_VID", ATTR{idProduct}=="$USB_PID", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="uvcvideo", ATTRS{idVendor}=="$USB_VID", ATTRS{idProduct}=="$USB_PID", RUN+="$UDEVADM_BIN trigger --action=change --subsystem-match=usb --property-match=DEVTYPE=usb_device --attr-match=idVendor=$USB_VID --attr-match=idProduct=$USB_PID"
 EOF
 fi
 
@@ -146,6 +148,7 @@ run_root sh -c '
     if [ -n "$tmp_udev" ]; then
         install -D -m 0644 -o root -g root "$tmp_udev" "$udev_file" &&
         udevadm control --reload-rules &&
+        udevadm trigger --subsystem-match=usb --attr-match=idVendor="$usb_vid" --attr-match=idProduct="$usb_pid" || true
         for dev in /sys/bus/usb/devices/*; do
             [ -f "$dev/idVendor" ] && [ -f "$dev/idProduct" ] && [ -w "$dev/power/control" ] || continue
             vid="$(cat "$dev/idVendor" 2>/dev/null || true)"
