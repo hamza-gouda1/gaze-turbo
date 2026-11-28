@@ -112,7 +112,7 @@ pub type PamInternalSets =
 /// Held through capture-thread teardown.
 pub type CameraLease = Arc<Mutex<()>>;
 
-pub(super) const WARM_IR_TTL: Duration = Duration::from_millis(2500);
+pub(super) const WARM_IR_TTL: Duration = Duration::from_millis(4000);
 
 pub struct WarmIrSlot {
     pub camera: PrewarmedIrCamera,
