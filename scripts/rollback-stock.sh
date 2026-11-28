@@ -10,6 +10,7 @@ set -euo pipefail
 BIN_DEST="/usr/local/bin/gazed"
 OVERRIDE_DIR="/etc/systemd/system/gazed.service.d"
 OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
+UDEV_RULE_FILE="/etc/udev/rules.d/99-gaze-turbo-usb-wake.rules"
 
 REMOVE_OVERRIDE=0
 for arg in "$@"; do
@@ -50,9 +51,13 @@ trap cleanup EXIT
 if [ "$REMOVE_OVERRIDE" -eq 1 ]; then
     run_root sh -c '
         rm -f "$1" "$2" &&
+        if [ -f "$3" ]; then
+            rm -f "$3" &&
+            udevadm control --reload-rules || true
+        fi &&
         systemctl daemon-reload &&
         systemctl restart gazed
-    ' _ "$BIN_DEST" "$OVERRIDE_FILE"
+    ' _ "$BIN_DEST" "$OVERRIDE_FILE" "$UDEV_RULE_FILE"
 else
     TMP_OVERRIDE="$(mktemp)"
     cat > "$TMP_OVERRIDE" <<'EOF'
@@ -62,11 +67,15 @@ MemoryMax=1G
 EOF
     run_root sh -c '
         rm -f "$1" &&
+        if [ -f "$5" ]; then
+            rm -f "$5" &&
+            udevadm control --reload-rules || true
+        fi &&
         install -d -m 0755 -o root -g root "$2" &&
         install -m 0644 -o root -g root "$3" "$4" &&
         systemctl daemon-reload &&
         systemctl restart gazed
-    ' _ "$BIN_DEST" "$OVERRIDE_DIR" "$TMP_OVERRIDE" "$OVERRIDE_FILE"
+    ' _ "$BIN_DEST" "$OVERRIDE_DIR" "$TMP_OVERRIDE" "$OVERRIDE_FILE" "$UDEV_RULE_FILE"
 fi
 
 echo "Rolled back gazed to stock /usr/bin/gazed."

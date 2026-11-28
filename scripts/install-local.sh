@@ -14,24 +14,68 @@ BIN_SRC="$REPO_ROOT/target/release/gazed"
 BIN_DEST="/usr/local/bin/gazed"
 OVERRIDE_DIR="/etc/systemd/system/gazed.service.d"
 OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
+UDEV_RULE_FILE="/etc/udev/rules.d/99-gaze-turbo-usb-wake.rules"
 
 SKIP_BUILD=0
-for arg in "$@"; do
-    case "$arg" in
+SINGLE_FRAME_STROBE=0
+USB_WAKE_SPEC=""
+
+usage() {
+    cat <<EOF
+Usage: $0 [--skip-build] [--single-frame-strobe] [--usb-wake VID:PID]
+
+Options:
+  --skip-build            Install existing target/release/gazed without rebuilding
+  --single-frame-strobe   Opt in to single-frame unlock when IR strobe + high match confirm (default: off)
+  --usb-wake VID:PID      Disable USB autosuspend for camera VID:PID (e.g. 3277:0096) via udev + sysfs
+  -h, --help              Show this help text
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
         --skip-build)
             SKIP_BUILD=1
+            shift
+            ;;
+        --single-frame-strobe)
+            SINGLE_FRAME_STROBE=1
+            shift
+            ;;
+        --usb-wake)
+            if [ $# -lt 2 ]; then
+                echo "Missing VID:PID argument for --usb-wake" >&2
+                exit 1
+            fi
+            USB_WAKE_SPEC="$2"
+            shift 2
+            ;;
+        --usb-wake=*)
+            USB_WAKE_SPEC="${1#*=}"
+            shift
             ;;
         -h|--help)
-            echo "Usage: $0 [--skip-build]"
-            echo "Builds and installs Gaze Turbo daemon to $BIN_DEST and restarts gazed."
+            usage
             exit 0
             ;;
         *)
-            echo "Unknown option: $arg" >&2
+            echo "Unknown option: $1" >&2
+            usage >&2
             exit 1
             ;;
     esac
 done
+
+USB_VID=""
+USB_PID=""
+if [ -n "$USB_WAKE_SPEC" ]; then
+    if ! printf '%s\n' "$USB_WAKE_SPEC" | grep -Eq '^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$'; then
+        echo "Invalid --usb-wake VID:PID '$USB_WAKE_SPEC' (expected 4 hex digits:4 hex digits, e.g. 3277:0096)" >&2
+        exit 1
+    fi
+    USB_VID="$(printf '%s' "${USB_WAKE_SPEC%%:*}" | tr '[:upper:]' '[:lower:]')"
+    USB_PID="$(printf '%s' "${USB_WAKE_SPEC##*:}" | tr '[:upper:]' '[:lower:]')"
+fi
 
 run_root() {
     if [ "$(id -u)" -eq 0 ]; then
@@ -54,22 +98,68 @@ if [ ! -x "$BIN_SRC" ]; then
 fi
 
 TMP_OVERRIDE="$(mktemp)"
-trap 'rm -f "$TMP_OVERRIDE"' EXIT
-cat > "$TMP_OVERRIDE" <<EOF
-[Service]
-MemoryHigh=700M
-MemoryMax=1G
-# Gaze Turbo fork binary (stock distro binary remains untouched at /usr/bin/gazed).
-ExecStart=
-ExecStart=$BIN_DEST
+TMP_UDEV=""
+cleanup() {
+    rm -f "$TMP_OVERRIDE"
+    if [ -n "$TMP_UDEV" ]; then
+        rm -f "$TMP_UDEV"
+    fi
+}
+trap cleanup EXIT
+
+{
+    echo "[Service]"
+    echo "MemoryHigh=350M"
+    echo "MemoryMax=600M"
+    echo "Environment=MALLOC_ARENA_MAX=2"
+    if [ "$SINGLE_FRAME_STROBE" -eq 1 ]; then
+        echo "Environment=GAZE_TURBO_SINGLE_FRAME_STROBE=1"
+    fi
+    echo "# Gaze Turbo fork binary (stock distro binary remains untouched at /usr/bin/gazed)."
+    echo "ExecStart="
+    echo "ExecStart=$BIN_DEST"
+} > "$TMP_OVERRIDE"
+
+if [ -n "$USB_VID" ]; then
+    TMP_UDEV="$(mktemp)"
+    cat > "$TMP_UDEV" <<EOF
+# SPDX-FileCopyrightText: 2026 Hamza Gouda
+# SPDX-License-Identifier: GPL-3.0-or-later
+ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="$USB_VID", ATTR{idProduct}=="$USB_PID", TEST=="power/control", ATTR{power/control}="on"
 EOF
+fi
 
 run_root sh -c '
-    install -D -m 0755 -o root -g root "$1" "$2" &&
-    install -d -m 0755 -o root -g root "$3" &&
-    install -m 0644 -o root -g root "$4" "$5" &&
+    bin_src="$1"
+    bin_dest="$2"
+    override_dir="$3"
+    tmp_override="$4"
+    override_file="$5"
+    tmp_udev="$6"
+    udev_file="$7"
+    usb_vid="$8"
+    usb_pid="$9"
+
+    install -D -m 0755 -o root -g root "$bin_src" "$bin_dest" &&
+    install -d -m 0755 -o root -g root "$override_dir" &&
+    install -m 0644 -o root -g root "$tmp_override" "$override_file" &&
+    if [ -n "$tmp_udev" ]; then
+        install -D -m 0644 -o root -g root "$tmp_udev" "$udev_file" &&
+        udevadm control --reload-rules &&
+        for dev in /sys/bus/usb/devices/*; do
+            [ -f "$dev/idVendor" ] && [ -f "$dev/idProduct" ] && [ -w "$dev/power/control" ] || continue
+            vid="$(cat "$dev/idVendor" 2>/dev/null || true)"
+            pid="$(cat "$dev/idProduct" 2>/dev/null || true)"
+            if [ "$vid" = "$usb_vid" ] && [ "$pid" = "$usb_pid" ]; then
+                printf "on" > "$dev/power/control"
+            fi
+        done
+    fi &&
     systemctl daemon-reload &&
     systemctl restart gazed
-' _ "$BIN_SRC" "$BIN_DEST" "$OVERRIDE_DIR" "$TMP_OVERRIDE" "$OVERRIDE_FILE"
+' _ "$BIN_SRC" "$BIN_DEST" "$OVERRIDE_DIR" "$TMP_OVERRIDE" "$OVERRIDE_FILE" "$TMP_UDEV" "$UDEV_RULE_FILE" "$USB_VID" "$USB_PID"
 
 echo "Installed Gaze Turbo daemon to $BIN_DEST and restarted gazed."
+if [ -n "$USB_VID" ]; then
+    echo "Disabled USB autosuspend for $USB_VID:$USB_PID via $UDEV_RULE_FILE."
+fi

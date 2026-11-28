@@ -314,9 +314,12 @@ pub fn crop_face(
 }
 
 pub const MIN_EYE_MOTION_RATIO: f32 = 0.02;
+pub const STROBE_EYE_MOTION_RATIO: f32 = 0.012;
 pub const MIN_MOTION_PAIRS: usize = 2;
 pub const STROBE_MIN_MOTION_PAIRS: usize = 1;
 pub const MIN_STROBE_LUMA_DELTA: u8 = 15;
+pub const SINGLE_FRAME_STROBE_MIN_SIM: f32 = 0.70;
+pub const SINGLE_FRAME_STROBE_ENV: &str = "GAZE_TURBO_SINGLE_FRAME_STROBE";
 
 #[derive(Debug, Clone)]
 pub struct EyeMotion {
@@ -363,6 +366,34 @@ impl IrStrobeTracker {
             MIN_MOTION_PAIRS
         }
     }
+
+    pub fn motion_ratio_threshold(&self) -> Option<f32> {
+        self.strobe_confirmed().then_some(STROBE_EYE_MOTION_RATIO)
+    }
+}
+
+pub fn parse_single_frame_strobe_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+pub fn single_frame_strobe_enabled() -> bool {
+    parse_single_frame_strobe_flag(std::env::var(SINGLE_FRAME_STROBE_ENV).ok().as_deref())
+}
+
+pub fn strobe_single_frame_passes(
+    enabled: bool,
+    strobe: &IrStrobeTracker,
+    best_matched_sim: f32,
+) -> bool {
+    enabled
+        && strobe.strobe_confirmed()
+        && best_matched_sim.is_finite()
+        && best_matched_sim >= SINGLE_FRAME_STROBE_MIN_SIM
 }
 
 fn eye_pair_motion_ratio(a: &[(f32, f32); 5], b: &[(f32, f32); 5]) -> Option<f32> {
@@ -838,5 +869,62 @@ mod tests {
             &still_two,
             tracker.required_motion_pairs()
         ));
+    }
+
+    #[test]
+    fn ir_strobe_tracker_lowers_motion_threshold_only_after_strobe_confirmation() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        assert_eq!(tracker.motion_ratio_threshold(), None);
+
+        tracker.observe(IrFrameKind::StrobeDark, 0);
+        tracker.observe(IrFrameKind::Lit, 50);
+        assert_eq!(
+            tracker.motion_ratio_threshold(),
+            Some(STROBE_EYE_MOTION_RATIO)
+        );
+
+        // 0.6px shift on IPD=40 is 0.015: fails 0.02 default, passes 0.012 strobe threshold.
+        let subtle = eye_motion_is_live(
+            &[
+                eyes((100.0, 50.0), (140.0, 50.0)),
+                eyes((100.6, 50.0), (140.6, 50.0)),
+            ],
+            tracker.motion_ratio_threshold(),
+        );
+        assert!(motion_confirms_live(
+            &subtle,
+            tracker.required_motion_pairs()
+        ));
+    }
+
+    #[test]
+    fn single_frame_strobe_flag_defaults_off_and_parses_truthy_values() {
+        assert!(!parse_single_frame_strobe_flag(None));
+        assert!(!parse_single_frame_strobe_flag(Some("")));
+        assert!(!parse_single_frame_strobe_flag(Some("0")));
+        assert!(!parse_single_frame_strobe_flag(Some("false")));
+        assert!(parse_single_frame_strobe_flag(Some("1")));
+        assert!(parse_single_frame_strobe_flag(Some(" true ")));
+        assert!(parse_single_frame_strobe_flag(Some("YES")));
+        assert!(parse_single_frame_strobe_flag(Some("on")));
+    }
+
+    #[test]
+    fn strobe_single_frame_requires_opt_in_confirmed_strobe_and_high_similarity() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut confirmed = IrStrobeTracker::default();
+        confirmed.observe(IrFrameKind::StrobeDark, 0);
+        confirmed.observe(IrFrameKind::Lit, 70);
+
+        let unconfirmed = IrStrobeTracker::default();
+
+        assert!(!strobe_single_frame_passes(false, &confirmed, 0.85));
+        assert!(!strobe_single_frame_passes(true, &unconfirmed, 0.85));
+        assert!(!strobe_single_frame_passes(true, &confirmed, 0.65));
+        assert!(!strobe_single_frame_passes(true, &confirmed, f32::NAN));
+        assert!(strobe_single_frame_passes(true, &confirmed, 0.72));
     }
 }

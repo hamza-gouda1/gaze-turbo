@@ -1127,6 +1127,7 @@ impl AuthDaemon {
                             .with_orientation(orientation_clone);
                         let mut dark_gate = IrDarkFrameGate::new(config_clone.cameras.dark_luma_threshold);
                         let mut strobe_tracker = crate::liveness::IrStrobeTracker::default();
+                        let single_frame_strobe = crate::liveness::single_frame_strobe_enabled();
                         let mut logged_lit_luma = false;
                         let mut logged_dark_luma = false;
                         let mut landmark_seq: Vec<[(f32, f32); 5]> = Vec::new();
@@ -1211,8 +1212,12 @@ impl AuthDaemon {
 
                                 tracing::debug!("IR match scores: {:?}", scores);
 
-                                let matched = scores.iter().any(|(_, _, _, passed, _)| *passed);
-                                if matched {
+                                let best_matched_sim = scores
+                                    .iter()
+                                    .filter(|(_, _, _, passed, _)| *passed)
+                                    .map(|(_, sim, _, _, _)| *sim)
+                                    .max_by(f32::total_cmp);
+                                if let Some(best_sim) = best_matched_sim {
                                     let mut eye_probabilities = None;
                                     if duress_enabled {
                                         let probabilities = match eye_closed_probabilities(&eye_state_arc, &data) {
@@ -1261,7 +1266,15 @@ impl AuthDaemon {
                                         if let Some(eyes) = eyes_from_kpss(&data.kpss) {
                                             landmark_seq.push(eyes);
                                         }
-                                        let motion = crate::liveness::eye_motion_is_live(&landmark_seq, None);
+                                        let motion_threshold = if ir_model {
+                                            None
+                                        } else {
+                                            strobe_tracker.motion_ratio_threshold()
+                                        };
+                                        let motion = crate::liveness::eye_motion_is_live(
+                                            &landmark_seq,
+                                            motion_threshold,
+                                        );
                                         if ir_model {
                                             let liveness_face = match crop_ir_liveness_face(&data) {
                                                 Ok(face) => face,
@@ -1295,7 +1308,11 @@ impl AuthDaemon {
                                             );
                                         } else {
                                             let min_pairs = strobe_tracker.required_motion_pairs();
-                                            liveness_passed = crate::liveness::motion_confirms_live(
+                                            liveness_passed = crate::liveness::strobe_single_frame_passes(
+                                                single_frame_strobe,
+                                                &strobe_tracker,
+                                                best_sim,
+                                            ) || crate::liveness::motion_confirms_live(
                                                 &motion,
                                                 min_pairs,
                                             );
@@ -1304,6 +1321,7 @@ impl AuthDaemon {
                                         tracing::debug!(
                                             strobe_confirmed = strobe_tracker.strobe_confirmed(),
                                             strobe_delta = ?strobe_tracker.luma_delta(),
+                                            single_frame_strobe,
                                             "Liveness checked (IR): scores={:?}, motion={:?}, overall={}",
                                             ir_live_scores,
                                             motion,
