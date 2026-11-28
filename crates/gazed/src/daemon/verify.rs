@@ -1128,6 +1128,8 @@ impl AuthDaemon {
                         let mut dark_gate = IrDarkFrameGate::new(config_clone.cameras.dark_luma_threshold);
                         let mut strobe_tracker = crate::liveness::IrStrobeTracker::default();
                         let single_frame_strobe = crate::liveness::single_frame_strobe_enabled();
+                        let mut pending_single_frame_match: Option<(f32, ndarray::Array1<f32>)> =
+                            None;
                         let mut logged_lit_luma = false;
                         let mut logged_dark_luma = false;
                         let mut landmark_seq: Vec<[(f32, f32); 5]> = Vec::new();
@@ -1161,8 +1163,36 @@ impl AuthDaemon {
                                         logged_lit_luma = true;
                                     }
                                 }
-                                // A gap between emitter strobes, not a fault, so drop it silently.
-                                IrFrameKind::StrobeDark => continue,
+                                // A gap between emitter strobes, not a fault. If opt-in single-frame
+                                // strobe mode already matched a high-similarity Lit frame and this
+                                // dark frame confirms physical emitter modulation, unlock immediately
+                                // instead of waiting for another Lit cycle.
+                                IrFrameKind::StrobeDark => {
+                                    if let Some((sim, embedding)) =
+                                        pending_single_frame_match.take()
+                                    {
+                                        if crate::liveness::strobe_single_frame_passes(
+                                            single_frame_strobe,
+                                            &strobe_tracker,
+                                            sim,
+                                        ) {
+                                            tracing::debug!(
+                                                strobe_confirmed =
+                                                    strobe_tracker.strobe_confirmed(),
+                                                strobe_delta = ?strobe_tracker.luma_delta(),
+                                                best_sim = sim,
+                                                "Single-frame IR strobe confirmed on following StrobeDark frame"
+                                            );
+                                            let _ = tx.blocking_send(VerifyMsg::Success(
+                                                Spectrum::Ir,
+                                                embedding,
+                                            ));
+                                            return;
+                                        }
+                                        pending_single_frame_match = Some((sim, embedding));
+                                    }
+                                    continue;
+                                }
                                 IrFrameKind::EmitterDark => {
                                     if !logged_dark_luma {
                                         let message = format!(
@@ -1192,13 +1222,16 @@ impl AuthDaemon {
                             };
                             if checker.take_rotation_changed() {
                                 landmark_seq.clear();
+                                pending_single_frame_match = None;
                             }
                             tracing::debug!("Processed IR frame: status={:?}, embedding_extracted={}", status, embed_opt.is_some());
 
                             let latest_embed = embed_opt.as_ref().map(|d| d.embedding.clone());
                             let status_sent = tx.try_send(VerifyMsg::Status(Spectrum::Ir, status, latest_embed, cam.fps())).is_ok();
 
-                            if status == CaptureStatus::Usable && let Some(data) = embed_opt {
+                            if status != CaptureStatus::Usable {
+                                pending_single_frame_match = None;
+                            } else if let Some(data) = embed_opt {
                                 let threshold = ir_threshold;
                                 let db = db_arc.blocking_lock();
                                 let scores = match db.match_faces(&username_clone, &data.embedding, threshold, Spectrum::Ir) {
@@ -1316,6 +1349,16 @@ impl AuthDaemon {
                                                 &motion,
                                                 min_pairs,
                                             );
+                                            if !liveness_passed
+                                                && single_frame_strobe
+                                                && !strobe_tracker.strobe_confirmed()
+                                                && best_sim.is_finite()
+                                                && best_sim
+                                                    >= crate::liveness::SINGLE_FRAME_STROBE_MIN_SIM
+                                            {
+                                                pending_single_frame_match =
+                                                    Some((best_sim, data.embedding.clone()));
+                                            }
                                         }
 
                                         tracing::debug!(
@@ -1333,6 +1376,8 @@ impl AuthDaemon {
                                         let _ = tx.blocking_send(VerifyMsg::Success(Spectrum::Ir, data.embedding));
                                         return;
                                     }
+                                } else {
+                                    pending_single_frame_match = None;
                                 }
                             }
                         }

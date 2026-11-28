@@ -927,4 +927,18 @@ mod tests {
         assert!(!strobe_single_frame_passes(true, &confirmed, f32::NAN));
         assert!(strobe_single_frame_passes(true, &confirmed, 0.72));
     }
+
+    #[test]
+    fn strobe_single_frame_confirms_when_lit_precedes_strobe_dark() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        tracker.observe(IrFrameKind::Lit, 76);
+        assert!(!strobe_single_frame_passes(true, &tracker, 0.82));
+
+        tracker.observe(IrFrameKind::StrobeDark, 0);
+        assert!(strobe_single_frame_passes(true, &tracker, 0.82));
+        assert!(!strobe_single_frame_passes(false, &tracker, 0.82));
+        assert!(!strobe_single_frame_passes(true, &tracker, 0.65));
+    }
 }
