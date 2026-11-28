@@ -438,13 +438,20 @@ impl AuthDaemon {
         let mut rx =
             replace_claim_task(&self.claim_state, &self.active_cancel, claim.epoch).await?;
         let config = self.settings.for_run(&mut rx).await?;
-        let lid_wait = tokio::select! {
+        let (lid_wait, active_session) = tokio::select! {
             biased;
             _ = &mut rx => return Err(fdo::Error::Failed("capture cancelled".into())),
-            result = async {
-                self.ensure_auth_not_aborted(&header, &config.auth).await?;
-                self.lid_closed_wait(config.auth.abort_if_lid_closed).await
-            } => result?,
+            results = async {
+                tokio::join!(
+                    self.ensure_auth_not_aborted(&header, &config.auth),
+                    self.lid_closed_wait(config.auth.abort_if_lid_closed),
+                    active_session(),
+                )
+            } => {
+                let (abort_res, lid_res, sess) = results;
+                abort_res?;
+                (lid_res?, sess)
+            }
         };
         let mut sleeping = self.sleeping.clone();
         // Ignore sleep notifications predating this request.
@@ -463,7 +470,6 @@ impl AuthDaemon {
         let db_arc = self.db.clone();
         let rgb_threshold = config.security.rgb_threshold();
         let ir_threshold = config.security.ir_threshold();
-        let active_session = active_session().await;
         let surface = Self::classify_surface(pam_service.as_deref(), active_session.as_ref());
         let lock_elapsed_ms = self.lock_elapsed_ms(active_session.as_ref()).await;
         let delay = Duration::from_millis(config.auth.start_delay_after_lock_ms(
@@ -539,6 +545,7 @@ impl AuthDaemon {
         let duress_lockout = self.duress_lockout.clone();
         let duress_locked = duress_lockout.is_locked(&username);
         let camera_lease = self.camera_lease.clone();
+        let warm_ir = self.warm_ir.clone();
         let conn = ctxt.connection().clone();
         let path = ctxt.path().to_owned();
 
@@ -691,12 +698,14 @@ impl AuthDaemon {
                     &mut rx,
                     Some(&mut sleeping),
                     async {
-                        if abort_if_lid_closed && Self::is_lid_closed().await {
+                        let (lid_closed, allowed) = tokio::join!(
+                            async { abort_if_lid_closed && Self::is_lid_closed().await },
+                            Self::seat_camera_available(caller_uid, target_uid),
+                        );
+                        if lid_closed {
                             warn!("Laptop lid is closed, aborting face auth");
                             return false;
                         }
-                        // Check the seat last, after all other waits.
-                        let allowed = Self::seat_camera_available(caller_uid, target_uid).await;
                         if !allowed {
                             warn!("VerifyStart: seat camera access changed before capture");
                         }
@@ -776,6 +785,17 @@ impl AuthDaemon {
                 // Signals that the RGB phase released its camera so the IR thread can take it,
                 // letting single-function UVC devices (e.g. Logitech Brio) run hybrid verify.
                 let rgb_phase_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+                let mut prewarmed_ir = warm_ir
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .map(|slot| slot.camera);
+                if (!run_ir || ir_waits_for_rgb(run_rgb, serial_capture))
+                    && let Some(stale) = prewarmed_ir.take()
+                {
+                    tokio::task::spawn_blocking(move || drop(stale));
+                }
 
                 let mut rgb_thread = None;
                 if let Some(rgb_models) = rgb_models.clone().filter(|_| run_rgb) {
@@ -1108,10 +1128,11 @@ impl AuthDaemon {
                             let _ = tx.blocking_send(VerifyMsg::Diagnostic(message.to_owned()));
                         }
 
-                        let mut cam = match Camera::open_ir_privileged(
+                        let mut cam = match Camera::open_ir_privileged_with_prewarm(
                             &ir_device_clone,
                             config_clone.cameras.ir_frame_size(),
                             config_clone.cameras.ir_bridge_source(),
+                            prewarmed_ir,
                         ) {
                             Ok(c) => c,
                             Err(e) => {
@@ -1138,13 +1159,20 @@ impl AuthDaemon {
                         let mut attention = AttentionTracker::default();
                         let mut attention_blocked = false;
 
-                        while let Some(frame) = cam.next_interruptible(&stop_clone) {
+                        while let Some(sample) = cam.next_ir_sample_interruptible(
+                            &stop_clone,
+                            config_clone.cameras.dark_luma_threshold,
+                        ) {
                             if stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
                             }
                             emitter.stream_started();
 
-                            let (frame_kind, luma) = dark_gate.classify_with_luma(&frame);
+                            let (luma, frame_opt) = match sample {
+                                IrSample::Lit { frame, luma } => (luma, Some(frame)),
+                                IrSample::Dark { luma } => (luma, None),
+                            };
+                            let frame_kind = dark_gate.classify_luma(luma);
                             strobe_tracker.observe(frame_kind, luma);
                             tracing::debug!(
                                 mean_luma = luma,
@@ -1152,7 +1180,7 @@ impl AuthDaemon {
                                 ?frame_kind,
                                 "IR frame exposure"
                             );
-                            match frame_kind {
+                            let frame = match frame_kind {
                                 IrFrameKind::Lit => {
                                     if !logged_lit_luma {
                                         let message = format!(
@@ -1161,6 +1189,10 @@ impl AuthDaemon {
                                         info!("{message}");
                                         let _ = tx.blocking_send(VerifyMsg::Diagnostic(message));
                                         logged_lit_luma = true;
+                                    }
+                                    match frame_opt {
+                                        Some(frame) => frame,
+                                        None => continue,
                                     }
                                 }
                                 // A gap between emitter strobes, not a fault. If opt-in single-frame
@@ -1205,7 +1237,7 @@ impl AuthDaemon {
                                     let _ = tx.try_send(VerifyMsg::Status(Spectrum::Ir, CaptureStatus::TooDark, None, cam.fps()));
                                     continue;
                                 }
-                            }
+                            };
 
                             let frame = checker.orient(frame);
                             let (status, embed_opt) = {

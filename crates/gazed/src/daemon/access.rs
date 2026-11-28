@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
+// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
@@ -232,9 +233,11 @@ impl AuthDaemon {
         )
         .await
         .ok()?;
-        let present: bool = proxy.get_property("LidIsPresent").await.ok()?;
-        let closed: bool = proxy.get_property("LidIsClosed").await.ok()?;
-        Some(Self::upower_lid_closed(present, closed))
+        let (present, closed) = tokio::join!(
+            proxy.get_property::<bool>("LidIsPresent"),
+            proxy.get_property::<bool>("LidIsClosed"),
+        );
+        Some(Self::upower_lid_closed(present.ok()?, closed.ok()?))
     }
 
     pub(super) async fn is_lid_closed() -> bool {
