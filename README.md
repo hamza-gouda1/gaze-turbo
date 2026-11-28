@@ -9,7 +9,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Upstream: GunduLabs/gaze v0.5.3](https://img.shields.io/badge/Upstream-GunduLabs%2Fgaze%20v0.5.3-555555.svg)](https://github.com/GunduLabs/gaze)
 
-**Gaze Turbo** is a performance-engineered fork of **[Gaze](https://github.com/GunduLabs/gaze)** built for **sub-350 ms Linux IR facial authentication** and minimal daemon memory footprint while preserving full upstream security boundaries, TPM-sealed template storage, keyring unlock support, and PAM/D-Bus wire compatibility.
+**Gaze Turbo** is a performance-engineered fork of **[Gaze](https://github.com/GunduLabs/gaze)** built for **~310 ms Linux IR facial authentication** and minimal daemon memory footprint while preserving full upstream security boundaries, TPM-sealed template storage, keyring unlock support, and PAM/D-Bus wire compatibility.
 
 > [!IMPORTANT]
 > **Upstream Origin & License**: Forked directly from **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** at release tag **`v0.5.3`** (commit `fe11635`) by **Gundu Labs**, preserving full Git history under the **[GNU General Public License v3.0 or later](LICENSE)** (`GPL-3.0-or-later`). All upstream components (`gaze`, `gaze-gui`, `pam_gaze.so`, `gaze-gnome-extension`, desktop integrations, and `com.gundulabs.Gaze` D-Bus protocol) remain drop-in compatible. [View exact diff of my changes over upstream v0.5.3 →](https://github.com/hamza-gouda1/gaze-turbo/compare/v0.5.3...main)
@@ -22,25 +22,25 @@ Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX 16c/24t, UVC
 
 | Stage / Metric | Stock `gazed` v0.5.3 (IR-only) | Gaze Turbo (Default 2-Frame Strobe) | Gaze Turbo (`--single-frame-strobe`) |
 | --- | --- | --- | --- |
-| **Warm unlock (`gaze test --verbose`)** | 777–896 ms *(spikes 2019–4988 ms)* | **`431–452 ms`** *(13/13 runs, median 437 ms, 99.3–99.9% IR)* | **`329–352 ms`** *(7/7 runs, 99.5–99.9% IR)* |
+| **Real PAM unlock (`Login` / `ScreenLock` / `sudo`)** | 777–896 ms *(spikes >2 s)* | **~435 ms** | **`310–318 ms`** *(Login `310–313 ms`, Lock `318 ms`, `sudo` `312–315 ms`)* |
+| **Warm unlock (`gaze test --verbose`)** | 777–896 ms *(spikes 2019–4988 ms)* | **`431–452 ms`** *(13/13 runs, median 437 ms, 99.3–99.9% IR)* | **`331–348 ms`** *(best `331 ms`, median `337 ms`, 99.2–99.9% IR)* |
 | `VerifyStart` target resolution | ~220 ms *(`libcamera` + `GstDeviceMonitor`)* | **`~5–8 ms`** *(0 probes)* | **`~5–8 ms`** *(0 probes)* |
-| Cold-idle V4L2 open *(>2 s USB idle)* | ~267 ms *(GStreamer + USB suspend)* | **`1.58 ms`** *(`--usb-wake`)* | **`1.58 ms`** *(`--usb-wake`)* |
-| Warm V4L2 open | ~267 ms *(GStreamer pipeline)* | **`1.57–1.58 ms`** | **`1.4–1.7 ms`** |
+| Cold-idle V4L2 open *(>2 s USB idle)* | ~267 ms *(GStreamer + USB suspend)* | **`1.6–2.0 ms`** *(`--usb-wake`, boot-persistent)* | **`1.6–2.0 ms`** *(`--usb-wake`, boot-persistent)* |
+| Warm V4L2 open | ~267 ms *(GStreamer pipeline)* | **`1.4–2.0 ms`** | **`1.4–2.0 ms`** |
 | Daemon model load *(IR-only startup)* | 5 ONNX sessions | **2 ONNX sessions (`344–400 ms`)** | **2 ONNX sessions (`344–400 ms`)** |
 | Threads (`NLWP` / `TasksCurrent`) | 65 | **`8` idle / `10` active** *(-85%)* | **`8`** *(-88%)* |
 | Virtual memory (`VSZ`) | 4.56 GiB *(`4,785,780 KiB`)* | **`261 MiB`** *(`267,516 KiB`, -94%)* | **`261 MiB`** *(-94%)* |
-| Memory *(RSS / cgroup / swap)* | 126 MiB RSS / 130.1 MB peak / 149 MB swap | **`80.9–95.1 MiB` RSS / `75.8 MB` peak / `0 B` swap** | **`48.0 MB` idle cgroup / `0 B` swap** |
+| Memory *(RSS / cgroup / swap)* | 126 MiB RSS / 130.1 MB peak / 149 MB swap | **`80.9–95.1 MiB` RSS / `75.8 MB` peak / `0 B` swap** | **`47.4 MB` idle cgroup / `54.0 MB` peak / `0 B` swap** |
 
-### Millisecond Anatomy of a `339 ms` Unlock (`--single-frame-strobe`)
+### Millisecond Anatomy of a `312.5 ms` Real PAM (`sudo` / `gdm-face`) Unlock (`--single-frame-strobe`)
 
 | Pipeline Phase | Elapsed | Share | Notes |
 | --- | ---: | ---: | --- |
-| D-Bus `Claim` + `logind` seat/lid + `auto_rotate` + V4L2 `open`/`STREAMON` (`1.6 ms`) | **`18.4 ms`** | 5% | Direct by-path + `ioctl` setup |
-| UVC sensor boot → `frame 0` (`Lit`) | **`229.1 ms`** | **68%** | Hardware silicon floor *(raw Python `mmap` probe: `231.3 ms`)* |
-| `frame 0` SCRFD + ArcFace inference (~30 ms) overlapped inside `frame 1` (`StrobeDark`) | **`68.0 ms`** | **20%** | Hardware framerate floor *(`1 / 15.0 fps = 66.7 ms`)* |
-| D-Bus `VerifyMatch` signal + CLI render + `Release` | **`22.2 ms`** | 7% | IPC & UI completion |
+| D-Bus `Claim` + concurrent UPower/`logind` checks + V4L2 `open`/`STREAMON` (`2.0 ms`) | **`15.0 ms`** | 5% | Direct by-path + `ioctl` setup |
+| UVC sensor boot → `frame 0` (`Lit`) | **`228.8 ms`** | **73%** | Hardware silicon floor *(raw Python `mmap` probe: `231.3 ms`)* |
+| `frame 0` SCRFD + ArcFace inference (~30 ms) overlapped inside `frame 1` (`StrobeDark`, 66.7 ms) + `VerifyMatch`/`Release` (`2.0 ms`) | **`68.7 ms`** | **22%** | `1 / 15.0 fps = 66.7 ms` hardware framerate floor + IPC reply |
 
-*(On `3277:0096`, `297 ms` (**88%**) is physical camera boot + 15 fps strobe cadence across its sole hardware mode `640×360 GREY @ 15.0 fps` — the remaining software overhead is ~`41 ms` total.)*
+*(On `3277:0096`, `295.5 ms` (**94.6%**) is fixed physical camera startup (`228.8 ms`) + `15 fps` strobe cadence (`66.7 ms`), leaving only **`~17 ms`** of software overhead. On systems with suspend/resume enabled, wake pre-warm hides the `228.8 ms` camera startup behind display wake-up.)*
 
 ## Engineering Optimizations
 
@@ -73,10 +73,18 @@ Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX 16c/24t, UVC
    - Adds an opt-in single-frame strobe mode (`--single-frame-strobe` / `GAZE_TURBO_SINGLE_FRAME_STROBE=1`, **OFF by default**) requiring confirmed physical strobe delta (`>= 15`) plus strong cosine similarity (`>= 0.70`), and handles `Lit → StrobeDark` sensor phase order (`c049db1`) so a verified `frame 0` (`Lit`) unlocks immediately on `frame 1` (`StrobeDark`).
    - Adds `--usb-wake <VID:PID>` to `scripts/install-local.sh` to install an idempotent udev rule disabling USB autosuspend for the IR camera (`power/control=on`), eliminating ~93 ms cold USB resume latency without modifying `/etc/gaze/config.toml`.
 
+8. **Zero-Alloc Raw-GREY Dark-Frame Fast Path, Concurrent D-Bus Checks, Wake Pre-Warm & Boot-Persistent `uvcvideo` Wake (`crates/gaze-vision/src/camera/v4l2.rs`, `mod.rs`, `face.rs`, `crates/gazed/src/daemon/access.rs`, `watch.rs`, `verify.rs`, `scripts/install-local.sh`)**
+   - `V4l2IrCamera::poll_ir_sample`, `Camera::next_ir_sample_interruptible`, and `IrDarkFrameGate::classify_luma` compute mean luma directly on raw 8-bit `GREY` buffers and skip ~691 KB BGR allocation on dark frames.
+   - Parallelizes UPower `LidIsPresent`/`LidIsClosed` and pre-capture `logind`/lid/seat D-Bus checks via `tokio::join!`.
+   - Adds event-driven `PrepareForSleep(false)` IR camera wake pre-warm (`WakePrewarm`, `2.5 s` `WARM_IR_TTL` auto-expiry) with `drain_stale_frames()` anti-replay enforcement on adoption.
+   - Updates `--usb-wake` in `scripts/install-local.sh` to also match `ACTION=="bind", ENV{DEVTYPE}=="usb_interface", DRIVER=="uvcvideo"` so Linux `uvc_probe()` cannot reset `power/control` back to `auto` after reboot.
+
 ## Security & Compatibility Guarantees
 
 - **Trusted physical capture preserved**: Direct V4L2 `mmap` is used only after `resolve_privileged_node` + `check_trusted_node` verify a physical USB/PCI/ACPI camera node.
 - **Anti-spoofing preserved**: `liveness.enabled = true`, physical IR emitter strobe delta validation, and eye-motion checks remain active by default; `unlock_gnome_keyring` and TPM-sealed AES-256-GCM templates work without re-enrollment.
+- **Wake pre-warm invariants**: Pre-warmed V4L2 handles are only opened on `PrepareForSleep(false)` when not sleeping, lid is open, and no camera lease is held; they auto-expire after `2.5 s`, are re-validated via `check_trusted_node`, and drain queued frames (`drain_stale_frames()`) before verification to block stale-frame replay.
+- **Hardening options**: `--single-frame-strobe` is opt-in (off by default) and trades 2-frame eye micro-motion for ~130 ms lower latency while keeping active-IR strobe delta (`>= 15`) and stricter similarity (`>= 0.70`). For stricter threat models, keep the default 2-frame strobe mode, enable `[liveness] ir_model = true` / `[auth] require_attention = true`, and use full-disk encryption (LUKS) for `/var/lib/gaze`.
 - **Drop-in daemon replacement**: Side-by-side install at `/usr/local/bin/gazed` leaves `/usr/bin/gazed` and `/etc/gaze/config.toml` untouched so `gaze doctor --verbose` stays completely clean.
 
 ## Build, Local Install & Rollback
@@ -88,7 +96,7 @@ cargo build --release -p gazed
 # Install with default 2-frame strobe liveness (~431–452 ms) + USB autosuspend wake
 ./scripts/install-local.sh --usb-wake 3277:0096
 
-# Or opt in to single-frame strobe unlock (~329–352 ms after confirmed strobe + match >= 0.70)
+# Or opt in to single-frame strobe unlock (~310–318 ms PAM / ~331–348 ms CLI after confirmed strobe + match >= 0.70)
 ./scripts/install-local.sh --skip-build --single-frame-strobe --usb-wake 3277:0096
 
 # Verify active binary, memory, threads, and configuration
