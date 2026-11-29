@@ -13,6 +13,8 @@
 
 > [!IMPORTANT]
 > **Upstream Origin & License**: Forked directly from **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** at release tag **`v0.5.3`** (commit `fe11635`) by **Gundu Labs**, preserving full Git history under the **[GNU General Public License v3.0 or later](LICENSE)** (`GPL-3.0-or-later`). All upstream components (`gaze`, `gaze-gui`, `pam_gaze.so`, `gaze-gnome-extension`, desktop integrations, and `com.gundulabs.Gaze` D-Bus protocol) remain drop-in compatible. [View exact diff of my changes over upstream v0.5.3 →](https://github.com/hamza-gouda1/gaze-turbo/compare/v0.5.3...main)
+>
+> **Upstreamed in `v0.6.0`**: Four core optimizations from this fork were merged upstream into **[GunduLabs/gaze v0.6.0](https://github.com/GunduLabs/gaze/releases/tag/v0.6.0)**: [#1099](https://github.com/GunduLabs/gaze/pull/1099) (lazy-loaded sessions & thread pool), [#1100](https://github.com/GunduLabs/gaze/pull/1100) (zero-copy IR & scratch tensors), [#1101](https://github.com/GunduLabs/gaze/pull/1101) (by-path PipeWire V4L2 & parallel D-Bus), and [#1102](https://github.com/GunduLabs/gaze/pull/1102) (direct V4L2 `GREY` IR capture).
 
 ## Measured Benchmarks
 
