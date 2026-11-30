@@ -972,7 +972,7 @@ impl Camera {
                 }
                 CameraBackend::GStreamer(_) => {
                     let frame = self.next_interruptible(stop)?;
-                    let luma = crate::face::frame_mean_luma(&frame).unwrap_or(0);
+                    let luma = frame_mean_luma(&frame).unwrap_or(0);
                     if luma < dark_luma_threshold {
                         return Some(IrSample::Dark { luma });
                     }
@@ -1130,6 +1130,39 @@ impl Iterator for Camera {
             }
         }
     }
+}
+
+pub fn frame_mean_luma(frame: &Mat) -> anyhow::Result<u8> {
+    let size = frame.size()?;
+    let pixel_count = (size.width.max(0) * size.height.max(0)) as usize;
+    if pixel_count == 0 {
+        return Ok(0);
+    }
+
+    let channels = frame.channels() as usize;
+    if channels == 0 {
+        return Ok(0);
+    }
+
+    let bytes = frame.data_bytes()?;
+    let total: u64 = bytes
+        .chunks_exact(channels)
+        .take(pixel_count)
+        .map(|pixel| {
+            let luminance = if channels >= 3 {
+                let b = pixel[0] as u32;
+                let g = pixel[1] as u32;
+                let r = pixel[2] as u32;
+                (77 * r + 150 * g + 29 * b) >> 8
+            } else {
+                pixel.iter().map(|&v| v as u32).sum::<u32>() / channels as u32
+            };
+            luminance as u64
+        })
+        .sum();
+
+    let mean = total / pixel_count as u64;
+    Ok(mean as u8)
 }
 
 #[cfg(test)]

@@ -662,7 +662,7 @@ impl V4l2IrCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera::frame_to_bytes;
+    use crate::camera::{frame_mean_luma, frame_to_bytes};
 
     #[cfg(target_pointer_width = "64")]
     #[test]
@@ -720,7 +720,7 @@ mod tests {
         let luma = grey_mean_luma(&raw, 3, 2, 4).unwrap();
         let mat = grey_to_mirrored_bgr_mat(&raw, 3, 2, 4).unwrap();
         assert_eq!(luma, 125);
-        assert_eq!(luma, crate::face::frame_mean_luma(&mat).unwrap());
+        assert_eq!(luma, frame_mean_luma(&mat).unwrap());
     }
 
     #[test]
