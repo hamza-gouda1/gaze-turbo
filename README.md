@@ -11,6 +11,9 @@
 
 **Gaze Turbo** is a performance-engineered fork of **[Gaze](https://github.com/GunduLabs/gaze)** built for low-latency Linux IR facial authentication and a minimal daemon memory footprint. On the test laptop below, PAM unlock takes **~435 ms** by default. With the opt-in `--single-frame-strobe` mode, it takes **~310 ms**, or **~166 ms** after suspend. The fork keeps upstream's trusted-camera checks, TPM-sealed template storage, keyring unlock support, and PAM/D-Bus wire compatibility.
 
+> [!WARNING]
+> **Liveness trade-off**: This fork's liveness checks are less strict than upstream's. Without the IR anti-spoof model (`[liveness] ir_model`), upstream requires at least 2 eye-landmark frame pairs, with the strongest pair-to-pair motion ratio reaching `0.02`. Once the IR strobe is confirmed, this fork's default mode requires only 1 pair and a ratio of `0.012`. With 3 or more frames, the fork also counts total movement between the first and last frames, whether or not the strobe is confirmed. `--single-frame-strobe` can skip the eye-motion check entirely and rely on the IR strobe plus a face match of at least `0.70`. See [Security & Compatibility](#security--compatibility).
+
 > [!IMPORTANT]
 > **Upstream Origin & License**: Forked directly from **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** at release tag **`v0.5.3`** (commit `fe11635`) by **Gundu Labs**, preserving full Git history under the **[GNU General Public License v3.0 or later](LICENSE)** (`GPL-3.0-or-later`). All upstream components (`gaze`, `gaze-gui`, `pam_gaze.so`, `gaze-gnome-extension`, desktop integrations, and `com.gundulabs.Gaze` D-Bus protocol) remain drop-in compatible. [View exact diff of my changes over upstream v0.5.3 →](https://github.com/hamza-gouda1/gaze-turbo/compare/v0.5.3...main)
 >
@@ -93,10 +96,11 @@ Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX 16c/24t, UVC
    - Adds event-driven `PrepareForSleep(false)` IR camera wake pre-warm (`WakePrewarm`, `4.0 s` `WARM_IR_TTL` auto-expiry) with `drain_stale_frames()` anti-replay enforcement on adoption.
    - Updates `--usb-wake` in `scripts/install-local.sh` to also match `ACTION=="bind", ENV{DEVTYPE}=="usb_interface", DRIVER=="uvcvideo"` so Linux `uvc_probe()` cannot reset `power/control` back to `auto` after reboot.
 
-## Security & Compatibility Guarantees
+## Security & Compatibility
 
 - **Trusted physical capture preserved**: Direct V4L2 `mmap` is used only after `resolve_privileged_node` + `check_trusted_node` verify a physical USB/PCI/ACPI camera node.
-- **Anti-spoofing preserved**: `liveness.enabled = true`, physical IR emitter strobe delta validation, and eye-motion checks remain active by default; `unlock_gnome_keyring` and TPM-sealed AES-256-GCM templates work without re-enrollment.
+- **Default anti-spoofing is less strict than upstream**: `liveness.enabled = true` and eye-motion checks remain on by default, but when `ir_model` is off, a confirmed IR strobe (`>= 15` luminance delta) reduces the minimum from 2 frame pairs to 1, and the required motion ratio from `0.02` to `0.012`. Without a confirmed strobe, the minimums stay at 2 pairs and `0.02`. With 3 or more frames, total movement between the first and last frames also counts in either case. It also counts when `ir_model` is on, which otherwise still requires 2 pairs, `0.02`, and a passing model score.
+- **Templates and keyring**: `unlock_gnome_keyring` and TPM-sealed AES-256-GCM templates work without re-enrollment.
 - **Wake pre-warm invariants**: Pre-warmed V4L2 handles are only opened on `PrepareForSleep(false)` when not sleeping, lid is open, and no camera lease is held; they auto-expire after `4.0 s`, are re-validated via `check_trusted_node`, and drain queued frames (`drain_stale_frames()`) before verification to block stale-frame replay.
 - **Hardening options**: `--single-frame-strobe` is opt-in (off by default) and trades 2-frame eye micro-motion for ~130 ms lower latency while keeping active-IR strobe delta (`>= 15`) and stricter similarity (`>= 0.70`). For stricter threat models, keep the default 2-frame strobe mode, enable `[liveness] ir_model = true` / `[auth] require_attention = true`, and use full-disk encryption (LUKS) for `/var/lib/gaze`.
 - **Drop-in daemon replacement**: Side-by-side install at `/usr/local/bin/gazed` leaves `/usr/bin/gazed` and `/etc/gaze/config.toml` untouched so `gaze doctor --verbose` stays completely clean.
