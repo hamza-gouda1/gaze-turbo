@@ -9,12 +9,12 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Upstream: GunduLabs/gaze v0.5.3](https://img.shields.io/badge/Upstream-GunduLabs%2Fgaze%20v0.5.3-555555.svg)](https://github.com/GunduLabs/gaze)
 
-**Gaze Turbo** is a performance-engineered fork of **[Gaze](https://github.com/GunduLabs/gaze)** built for **166 ms wake / 310 ms PAM Linux IR facial authentication** and minimal daemon memory footprint while preserving full upstream security boundaries, TPM-sealed template storage, keyring unlock support, and PAM/D-Bus wire compatibility.
+**Gaze Turbo** is a performance-engineered fork of **[Gaze](https://github.com/GunduLabs/gaze)** built for low-latency Linux IR facial authentication and a minimal daemon memory footprint. On the test laptop below, PAM unlock takes **~435 ms** by default. With the opt-in `--single-frame-strobe` mode, it takes **~310 ms**, or **~166 ms** after suspend. The fork keeps upstream's trusted-camera checks, TPM-sealed template storage, keyring unlock support, and PAM/D-Bus wire compatibility.
 
 > [!IMPORTANT]
 > **Upstream Origin & License**: Forked directly from **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** at release tag **`v0.5.3`** (commit `fe11635`) by **Gundu Labs**, preserving full Git history under the **[GNU General Public License v3.0 or later](LICENSE)** (`GPL-3.0-or-later`). All upstream components (`gaze`, `gaze-gui`, `pam_gaze.so`, `gaze-gnome-extension`, desktop integrations, and `com.gundulabs.Gaze` D-Bus protocol) remain drop-in compatible. [View exact diff of my changes over upstream v0.5.3 →](https://github.com/hamza-gouda1/gaze-turbo/compare/v0.5.3...main)
 >
-> **Upstreamed in `v0.6.0`**: Four core optimizations from this fork were merged upstream into **[GunduLabs/gaze v0.6.0](https://github.com/GunduLabs/gaze/releases/tag/v0.6.0)**: [#1099](https://github.com/GunduLabs/gaze/pull/1099) (lazy-loaded sessions & thread pool), [#1100](https://github.com/GunduLabs/gaze/pull/1100) (zero-copy IR & scratch tensors), [#1101](https://github.com/GunduLabs/gaze/pull/1101) (by-path PipeWire V4L2 & parallel D-Bus), and [#1102](https://github.com/GunduLabs/gaze/pull/1102) (direct V4L2 `GREY` IR capture).
+> **Upstreamed in `v0.6.0`**: Four core optimizations from this fork were merged upstream into **[GunduLabs/gaze v0.6.0](https://github.com/GunduLabs/gaze/releases/tag/v0.6.0)**: [#1099](https://github.com/GunduLabs/gaze/pull/1099) (lazy-loaded sessions & thread pool), [#1100](https://github.com/GunduLabs/gaze/pull/1100) (zero-copy IR & scratch tensors), [#1101](https://github.com/GunduLabs/gaze/pull/1101) (by-path PipeWire V4L2 & parallel D-Bus), and [#1102](https://github.com/GunduLabs/gaze/pull/1102) (direct V4L2 `GREY` IR capture). Wake pre-warm is under review in [#1119](https://github.com/GunduLabs/gaze/pull/1119). The strobe liveness changes, including single-frame mode, are only in this fork. The benchmarks below measure this fork, not upstream v0.6.0.
 
 ## Measured Benchmarks
 
@@ -45,7 +45,7 @@ Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX 16c/24t, UVC
 
 *(On `3277:0096`, `295.5 ms` (**94.6%**) is fixed physical camera startup (`228.8 ms`) + `15 fps` strobe cadence (`66.7 ms`), leaving only **`~17 ms`** of software overhead. On systems with suspend/resume enabled, wake pre-warm hides the `228.8 ms` camera startup behind display wake-up.)*
 
-### Millisecond Anatomy of a `165.8 ms` Suspend/Wake Unlock (`Tier C` Pre-Warm)
+### Millisecond Anatomy of a `165.8 ms` Suspend/Wake Unlock (`Tier C` Pre-Warm, `--single-frame-strobe`)
 
 | Pipeline Phase | Elapsed | Share | Notes |
 | --- | ---: | ---: | --- |
