@@ -21,6 +21,9 @@
 
 ## Measured Benchmarks
 
+> [!NOTE]
+> These figures come from builds of this fork made on 2026-11-28 and 2026-11-29, before the 2026-12-04 sync with upstream `main`. They have not been re-measured since the sync, which brought in the maintainer's later camera and daemon changes.
+
 Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX 16c/24t, UVC 1.50 strobing `GREY` 640×360 @ 15.0 fps IR camera `3277:0096`, `liveness.enabled = true`, `encrypt_templates = true`, `unlock_gnome_keyring = true`):
 
 ### End-to-End Performance & Daemon Footprint
