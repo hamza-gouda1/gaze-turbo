@@ -7,7 +7,7 @@
 [![CI](https://github.com/hamza-gouda1/gaze-turbo/actions/workflows/ci.yml/badge.svg)](https://github.com/hamza-gouda1/gaze-turbo/actions/workflows/ci.yml)
 [![Docs](https://github.com/hamza-gouda1/gaze-turbo/actions/workflows/docs.yml/badge.svg)](https://github.com/hamza-gouda1/gaze-turbo/actions/workflows/docs.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Upstream: GunduLabs/gaze v0.5.3](https://img.shields.io/badge/Upstream-GunduLabs%2Fgaze%20v0.5.3-555555.svg)](https://github.com/GunduLabs/gaze)
+[![Synced with GunduLabs/gaze main](https://img.shields.io/badge/Synced%20with-GunduLabs%2Fgaze%20main-555555.svg)](https://github.com/GunduLabs/gaze)
 
 **Gaze Turbo** is a performance-engineered fork of **[Gaze](https://github.com/GunduLabs/gaze)** built for low-latency Linux IR facial authentication and a minimal daemon memory footprint. On the test laptop below, PAM unlock takes **~435 ms** by default. With the opt-in `--single-frame-strobe` mode, it takes **~310 ms**, or **~166 ms** after suspend. The fork keeps upstream's trusted-camera checks, TPM-sealed template storage, keyring unlock support, and PAM/D-Bus wire compatibility.
 
@@ -15,9 +15,9 @@
 > **Liveness trade-off**: This fork's liveness checks are less strict than upstream's. Without the IR anti-spoof model (`[liveness] ir_model`), upstream requires at least 2 eye-landmark frame pairs, with the strongest pair-to-pair motion ratio reaching `0.02`. Once the IR strobe is confirmed, this fork's default mode requires only 1 pair and a ratio of `0.012`. With 3 or more frames, the fork also counts total movement between the first and last frames, whether or not the strobe is confirmed. `--single-frame-strobe` can skip the eye-motion check entirely and rely on the IR strobe plus a face match of at least `0.70`. See [Security & Compatibility](#security--compatibility).
 
 > [!IMPORTANT]
-> **Upstream Origin & License**: Forked directly from **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** at release tag **`v0.5.3`** (commit `fe11635`) by **Gundu Labs**, preserving full Git history under the **[GNU General Public License v3.0 or later](LICENSE)** (`GPL-3.0-or-later`). All upstream components (`gaze`, `gaze-gui`, `pam_gaze.so`, `gaze-gnome-extension`, desktop integrations, and `com.gundulabs.Gaze` D-Bus protocol) remain drop-in compatible. [View exact diff of my changes over upstream v0.5.3 →](https://github.com/hamza-gouda1/gaze-turbo/compare/v0.5.3...main)
+> **Upstream Origin & License**: Forked directly from **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** at release tag **`v0.5.3`** (commit `fe11635`) by **Gundu Labs**, preserving full Git history under the **[GNU General Public License v3.0 or later](LICENSE)** (`GPL-3.0-or-later`). All upstream components (`gaze`, `gaze-gui`, `pam_gaze.so`, `gaze-gnome-extension`, desktop integrations, and `com.gundulabs.Gaze` D-Bus protocol) remain drop-in compatible. On 2026-12-04 the fork was synced with upstream `main` (`e2f7d0f`, after v0.6.0). [View this fork's changes over upstream `main` →](https://github.com/GunduLabs/gaze/compare/main...hamza-gouda1:gaze-turbo:main)
 >
-> **Upstreamed in `v0.6.0`**: Four core optimizations from this fork were merged upstream into **[GunduLabs/gaze v0.6.0](https://github.com/GunduLabs/gaze/releases/tag/v0.6.0)**: [#1099](https://github.com/GunduLabs/gaze/pull/1099) (lazy-loaded sessions & thread pool), [#1100](https://github.com/GunduLabs/gaze/pull/1100) (zero-copy IR & scratch tensors), [#1101](https://github.com/GunduLabs/gaze/pull/1101) (by-path PipeWire V4L2 & parallel D-Bus), and [#1102](https://github.com/GunduLabs/gaze/pull/1102) (direct V4L2 `GREY` IR capture). Wake pre-warm is under review in [#1119](https://github.com/GunduLabs/gaze/pull/1119). The strobe liveness changes, including single-frame mode, are only in this fork. The benchmarks below measure this fork, not upstream v0.6.0.
+> **Merged upstream**: Five changes from this fork are now part of **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)**. Four shipped in **[v0.6.0](https://github.com/GunduLabs/gaze/releases/tag/v0.6.0)**: [#1099](https://github.com/GunduLabs/gaze/pull/1099) (lazy-loaded sessions & thread pool), [#1100](https://github.com/GunduLabs/gaze/pull/1100) (zero-copy IR & scratch tensors), [#1101](https://github.com/GunduLabs/gaze/pull/1101) (by-path PipeWire V4L2 & parallel D-Bus), and [#1102](https://github.com/GunduLabs/gaze/pull/1102) (direct V4L2 `GREY` IR capture). IR camera wake pre-warm, [#1119](https://github.com/GunduLabs/gaze/pull/1119), was merged into upstream `main` after v0.6.0, with extra hardening from the maintainer. The strobe liveness changes, including single-frame mode, and the local install scripts are only in this fork. The benchmarks below measure this fork, not upstream.
 
 ## Measured Benchmarks
 
@@ -61,36 +61,36 @@ Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX 16c/24t, UVC
 
 ## Engineering Optimizations
 
-1. **Zero-Probe PipeWire V4L2 Resolution (`crates/gaze-vision/src/camera/source.rs`, `mod.rs`)**
+1. **Zero-Probe PipeWire V4L2 Resolution (`crates/gaze-vision/src/camera/source.rs`, `mod.rs`)** *(merged upstream in [#1101](https://github.com/GunduLabs/gaze/pull/1101))*
    - Resolves `pipewiresrc target-object=v4l2_input.*` directly via `/dev/v4l/by-path` and `VIDIOC_QUERYCAP` (`V4L2_CAP_VIDEO_CAPTURE`) before spawning `GstDeviceMonitor` or initializing `libcamera`.
    - Defers `gstreamer::init()` out of direct V4L2 authentication paths, cutting per-unlock device setup from ~220 ms to ~5–8 ms.
 
-2. **Direct Linux V4L2 `mmap` IR Capture Backend (`crates/gaze-vision/src/camera/v4l2.rs`, `mod.rs`)**
+2. **Direct Linux V4L2 `mmap` IR Capture Backend (`crates/gaze-vision/src/camera/v4l2.rs`, `mod.rs`)** *(merged upstream in [#1102](https://github.com/GunduLabs/gaze/pull/1102))*
    - Captures uncompressed 8-bit `V4L2_PIX_FMT_GREY` IR streams directly via `VIDIOC_G_FMT`/`REQBUFS`/`MMAP`/`STREAMON` and `poll()`/`VIDIOC_DQBUF`, expanding grayscale pixels straight into horizontally mirrored `CV_8UC3` frames with instant `VIDIOC_STREAMOFF` teardown.
    - Preserves `check_trusted_node` physical-device checks and falls back automatically to GStreamer (`v4l2src` / `libcamera`) for non-`GREY`, YUY2-quirk, or virtual bridge devices.
 
-3. **Active-IR Strobe Liveness & Verification Framing (`crates/gazed/src/liveness.rs`, `verify.rs`, `crates/gaze-vision/src/face.rs`)**
+3. **Active-IR Strobe Liveness & Verification Framing (`crates/gazed/src/liveness.rs`, `verify.rs`, `crates/gaze-vision/src/face.rs`)** *(fork only)*
    - Adds `IrStrobeTracker` to confirm physical 850 nm active-IR emitter modulation (`StrobeDark` vs `Lit` luminance delta ≥ 15), requiring 1 confirmed moving eye-landmark pair (vs 2 on non-strobing cameras) while still rejecting static photos/displays.
    - Adds full-window cumulative eye-displacement checks so gentle natural micro-motion across 3+ frames passes instead of resetting on each pair.
    - Relaxes verification-only bounding-box edge clipping margin (`1.5%`) while keeping strict `5.0%` centering/edge checks during enrollment (`add-face` / `refine-face`), preventing multi-second edge-clip stalls.
 
-4. **Shared ONNX Runtime Global Thread Pool (`crates/gaze-vision/src/inference/mod.rs`, `runtime.rs`)**
+4. **Shared ONNX Runtime Global Thread Pool (`crates/gaze-vision/src/inference/mod.rs`, `runtime.rs`)** *(merged upstream in [#1099](https://github.com/GunduLabs/gaze/pull/1099))*
    - Scales ONNX Runtime intra-op CPU threads up to `4` (`available.clamp(1, 4)` instead of clamping to `2`) inside a **single shared `GlobalThreadPoolOptions`** with `inter_threads = 1` and `spin_control = false` instead of spawning separate 4-thread pools per ONNX session.
 
-5. **Lean Linux RAM & Thread Pool Diet (`crates/gazed/src/main.rs`, `daemon/mod.rs`, `config.rs`, `core/config`)**
+5. **Lean Linux RAM & Thread Pool Diet (`crates/gazed/src/main.rs`, `daemon/mod.rs`, `config.rs`, `core/config`)** *(merged upstream in [#1099](https://github.com/GunduLabs/gaze/pull/1099))*
    - Lazy-loads RGB (`rgb.detector`, `rgb.recognizer`) and `minifasnet_v2.onnx` sessions only when `[cameras].rgb` is configured, avoiding 3 unused ONNX sessions in IR-only deployments (while still hot-reloading them if config changes at runtime).
    - Bounds Tokio to `worker_threads = 2`, OpenCV/TBB to `set_num_threads(1)`, and glibc `MALLOC_ARENA_MAX=2` in the systemd override — shrinking `gazed` from **65 threads / 4.56 GiB VSZ** down to **8–10 threads / 261 MiB VSZ** with **0 B swap**.
 
-6. **Zero-Copy Monochrome IR Detection & Scratch Tensor Reuse (`crates/gaze-vision/src/detect.rs`, `face.rs`, `crates/gazed/src/recognize.rs`)**
+6. **Zero-Copy Monochrome IR Detection & Scratch Tensor Reuse (`crates/gaze-vision/src/detect.rs`, `face.rs`, `crates/gazed/src/recognize.rs`)** *(merged upstream in [#1100](https://github.com/GunduLabs/gaze/pull/1100))*
    - Skips redundant per-frame `COLOR_BGR2RGB` allocation/conversion when `detect_with_color` verifies monochrome IR pixels (`B == G == R`).
    - Reuses pre-allocated `resized_buf` / `input_buf` tensors inside `FaceDetector` and `FaceRecognizer`, eliminating ~3.9 MB/frame of >128 KB glibc `mmap`/`munmap` churn during verification.
 
-7. **Strobe Motion Tuning, Opt-In Single-Frame Strobe & USB Wake Helper (`crates/gazed/src/liveness.rs`, `verify.rs`, `scripts/install-local.sh`)**
+7. **Strobe Motion Tuning, Opt-In Single-Frame Strobe & USB Wake Helper (`crates/gazed/src/liveness.rs`, `verify.rs`, `scripts/install-local.sh`)** *(fork only)*
    - Tunes `IrStrobeTracker` eye-motion ratio (`STROBE_EYE_MOTION_RATIO = 0.012`) once physical strobe modulation is confirmed, preventing multi-frame stillness stalls.
    - Adds an opt-in single-frame strobe mode (`--single-frame-strobe` / `GAZE_TURBO_SINGLE_FRAME_STROBE=1`, **OFF by default**) requiring confirmed physical strobe delta (`>= 15`) plus strong cosine similarity (`>= 0.70`), and handles `Lit → StrobeDark` sensor phase order (`c049db1`) so a verified `frame 0` (`Lit`) unlocks immediately on `frame 1` (`StrobeDark`).
    - Adds `--usb-wake <VID:PID>` to `scripts/install-local.sh` to install an idempotent udev rule disabling USB autosuspend for the IR camera (`power/control=on`), eliminating ~93 ms cold USB resume latency without modifying `/etc/gaze/config.toml`.
 
-8. **Zero-Alloc Raw-GREY Dark-Frame Fast Path, Concurrent D-Bus Checks, Wake Pre-Warm & Boot-Persistent `uvcvideo` Wake (`crates/gaze-vision/src/camera/v4l2.rs`, `mod.rs`, `face.rs`, `crates/gazed/src/daemon/access.rs`, `watch.rs`, `verify.rs`, `scripts/install-local.sh`)**
+8. **Zero-Alloc Raw-GREY Dark-Frame Fast Path, Concurrent D-Bus Checks, Wake Pre-Warm & Boot-Persistent `uvcvideo` Wake (`crates/gaze-vision/src/camera/v4l2.rs`, `mod.rs`, `face.rs`, `crates/gazed/src/daemon/access.rs`, `watch.rs`, `verify.rs`, `scripts/install-local.sh`)** *(dark-frame path merged in [#1102](https://github.com/GunduLabs/gaze/pull/1102), D-Bus checks in [#1101](https://github.com/GunduLabs/gaze/pull/1101), wake pre-warm in [#1119](https://github.com/GunduLabs/gaze/pull/1119); the `uvcvideo` udev rule is fork only)*
    - `V4l2IrCamera::poll_ir_sample`, `Camera::next_ir_sample_interruptible`, and `IrDarkFrameGate::classify_luma` compute mean luma directly on raw 8-bit `GREY` buffers and skip ~691 KB BGR allocation on dark frames.
    - Parallelizes UPower `LidIsPresent`/`LidIsClosed` and pre-capture `logind`/lid/seat D-Bus checks via `tokio::join!`.
    - Adds event-driven `PrepareForSleep(false)` IR camera wake pre-warm (`WakePrewarm`, `4.0 s` `WARM_IR_TTL` auto-expiry) with `drain_stale_frames()` anti-replay enforcement on adoption.
@@ -101,7 +101,7 @@ Measured on **ASUS TUF Gaming F16 FX608JHR** (Intel Core i7-14650HX 16c/24t, UVC
 - **Trusted physical capture preserved**: Direct V4L2 `mmap` is used only after `resolve_privileged_node` + `check_trusted_node` verify a physical USB/PCI/ACPI camera node.
 - **Default anti-spoofing is less strict than upstream**: `liveness.enabled = true` and eye-motion checks remain on by default, but when `ir_model` is off, a confirmed IR strobe (`>= 15` luminance delta) reduces the minimum from 2 frame pairs to 1, and the required motion ratio from `0.02` to `0.012`. Without a confirmed strobe, the minimums stay at 2 pairs and `0.02`. With 3 or more frames, total movement between the first and last frames also counts in either case. It also counts when `ir_model` is on, which otherwise still requires 2 pairs, `0.02`, and a passing model score.
 - **Templates and keyring**: `unlock_gnome_keyring` and TPM-sealed AES-256-GCM templates work without re-enrollment.
-- **Wake pre-warm invariants**: Pre-warmed V4L2 handles are only opened on `PrepareForSleep(false)` when not sleeping, lid is open, and no camera lease is held; they auto-expire after `4.0 s`, are re-validated via `check_trusted_node`, and drain queued frames (`drain_stale_frames()`) before verification to block stale-frame replay.
+- **Wake pre-warm invariants**: Pre-warmed V4L2 handles are only opened on `PrepareForSleep(false)` when not sleeping, at least one session is locked, the lid is open, and no camera lease is held (the lease is held while the camera opens, and a newer suspend or wake cancels the attempt); they auto-expire after `4.0 s`, are re-validated via `check_trusted_node`, and drain queued frames (`drain_stale_frames()`) before verification to block stale-frame replay.
 - **Hardening options**: `--single-frame-strobe` is opt-in (off by default) and trades 2-frame eye micro-motion for ~130 ms lower latency while keeping active-IR strobe delta (`>= 15`) and stricter similarity (`>= 0.70`). For stricter threat models, keep the default 2-frame strobe mode, enable `[liveness] ir_model = true` / `[auth] require_attention = true`, and use full-disk encryption (LUKS) for `/var/lib/gaze`.
 - **Drop-in daemon replacement**: Side-by-side install at `/usr/local/bin/gazed` leaves `/usr/bin/gazed` and `/etc/gaze/config.toml` untouched so `gaze doctor --verbose` stays completely clean.
 
