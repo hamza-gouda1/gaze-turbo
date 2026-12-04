@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 mod runtime;
 
-pub use runtime::{initialize_runtime, prepare_environment};
+pub use runtime::{initialize_runtime, needs_restart_for, prepare_environment};
 
 /// A regular file and its digest, verified during model acquisition.
 /// Session caches reuse the digest instead of hashing the weights again.
@@ -118,17 +118,7 @@ fn session_builder(library: &RuntimeLibrary) -> anyhow::Result<SessionBuilder> {
         })?
         .with_optimization_level(GraphOptimizationLevel::All)
         .map_err(configure_error)?
-        .with_intra_threads(inference_threads(
-            std::thread::available_parallelism().map_or(1, usize::from),
-        ))
-        .map_err(configure_error)?
-        .with_inter_threads(1)
-        .map_err(configure_error)?
         .with_parallel_execution(false)
-        .map_err(configure_error)?
-        .with_intra_op_spinning(false)
-        .map_err(configure_error)?
-        .with_inter_op_spinning(false)
         .map_err(configure_error)
 }
 
@@ -479,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn session_thread_counts_are_bounded_on_small_and_large_hosts() {
+    fn pool_thread_counts_are_bounded_on_small_and_large_hosts() {
         assert_eq!(inference_threads(0), 1);
         assert_eq!(inference_threads(1), 1);
         assert_eq!(inference_threads(2), 2);

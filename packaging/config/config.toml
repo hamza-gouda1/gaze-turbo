@@ -50,10 +50,10 @@ rgb = "primary"
 # ir_frame_height = 340
 # Reject frames whose mean brightness (0-255) is below this value as too dark.
 dark_luma_threshold = 20
-# Capture RGB and IR at the same time during hybrid auth. "never" (default) captures
-# RGB then IR, which every camera supports; "auto" goes parallel only when the two
-# sensors are separate hardware functions; "always" forces it. Requires `ir`.
-# parallel_capture = "never"
+# Capture RGB and IR at the same time during hybrid auth. "auto" (default) goes
+# parallel only when the two sensors are separate hardware functions; "never" captures
+# RGB then IR, which every camera supports; "always" forces it. Requires `ir`.
+# parallel_capture = "auto"
 # Turn camera frames upright on 2-in-1s held in portrait or upside down, using the
 # auto-rotate sensor (iio-sensor-proxy). Has no effect on machines without one.
 auto_rotate = true
@@ -80,7 +80,9 @@ abort_before_first_resume = false
 # back. Requiring confirmation makes Gaze fall back to the password on those surfaces.
 # See `gaze doctor` and the KDE guide.
 require_confirmation_lock_screen = false
-require_confirmation_elevation = false
+# Ask for confirmation after a face match for sudo, su, polkit and similar prompts.
+# Without it, any program running as you can get root while your face is in view.
+require_confirmation_elevation = true
 # Require the user to face the camera with open eyes before a face match unlocks.
 require_attention = false
 # Delay face auth by this many milliseconds on the first unlock after resuming from

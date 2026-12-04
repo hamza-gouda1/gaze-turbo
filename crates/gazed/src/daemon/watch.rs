@@ -1,5 +1,4 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
-// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
@@ -15,30 +14,62 @@ pub struct WakePrewarm {
 
 static WARM_IR_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-async fn trigger_wake_prewarm(prewarm: WakePrewarm) {
+async fn any_session_locked(conn: &zbus::Connection) -> zbus::Result<bool> {
+    let paths = gaze_core::dbus::session_paths_on(conn)
+        .await
+        .map_err(|err| zbus::Error::Failure(err.to_string()))?;
+    for path in paths {
+        let session = zbus::Proxy::new(
+            conn,
+            "org.freedesktop.login1",
+            path,
+            "org.freedesktop.login1.Session",
+        )
+        .await?;
+        if session.get_property::<bool>("LockedHint").await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn trigger_wake_prewarm(prewarm: WakePrewarm, conn: zbus::Connection) {
     if *prewarm.sleeping.borrow() {
         return;
     }
-    let Some(cameras) = ({
+    match any_session_locked(&conn).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => {
+            tracing::debug!(error = %err, "Wake IR prewarm skipped: cannot read session lock state");
+            return;
+        }
+    }
+    let epoch = WARM_IR_EPOCH.load(Ordering::SeqCst);
+    let Some((cameras, sources)) = ({
         let config = prewarm.settings.read().await;
         if config.auth.abort_if_lid_closed && AuthDaemon::is_lid_closed().await {
             return;
         }
-        config.cameras.systems().into_iter().next()
+        config.cameras.systems().into_iter().next().map(|cameras| {
+            let sources = resolve_configured_sources(&cameras);
+            (cameras, sources)
+        })
     }) else {
         return;
     };
-    if cameras.ir.trim().is_empty() {
+    if sources.ir.trim().is_empty()
+        || verify::ir_waits_for_rgb(!sources.rgb.is_empty(), sources.serial_capture)
+    {
         return;
     }
-    let camera_busy = prewarm.camera_lease.try_lock().is_err();
-    if camera_busy {
+    let Ok(lease) = prewarm.camera_lease.clone().try_lock_owned() else {
         return;
-    }
+    };
 
     let opened = tokio::task::spawn_blocking(move || {
         Camera::prewarm_ir_privileged(
-            &cameras.ir,
+            &sources.ir,
             cameras.ir_frame_size(),
             cameras.ir_bridge_source(),
         )
@@ -57,8 +88,7 @@ async fn trigger_wake_prewarm(prewarm: WakePrewarm) {
         }
     };
 
-    let abort_prewarm = *prewarm.sleeping.borrow() || prewarm.camera_lease.try_lock().is_err();
-    if abort_prewarm {
+    if *prewarm.sleeping.borrow() || WARM_IR_EPOCH.load(Ordering::SeqCst) != epoch {
         tokio::task::spawn_blocking(move || drop(cam));
         return;
     }
@@ -71,6 +101,7 @@ async fn trigger_wake_prewarm(prewarm: WakePrewarm) {
             generation,
         })
     };
+    drop(lease);
     if let Some(prev) = previous {
         tokio::task::spawn_blocking(move || drop(prev));
     }
@@ -163,12 +194,13 @@ pub async fn watch_resume(
         };
         match msg.body().deserialize::<bool>() {
             Ok(true) => {
-                sleeping.send_replace(true);
-                if let Some(wp) = &wake_prewarm {
-                    clear_warm_ir(&wp.warm_ir);
+                if let Some(prewarm) = wake_prewarm.as_ref() {
+                    clear_warm_ir(&prewarm.warm_ir);
                 }
+                sleeping.send_replace(true);
             }
             Ok(false) => {
+                crate::orientation::recheck_accelerometer();
                 if let Err(e) = persist_resume_seen_marker() {
                     warn!("Failed to persist resume marker: {e}");
                 }
@@ -177,8 +209,8 @@ pub async fn watch_resume(
                     resume_seen.store(true, Ordering::SeqCst);
                     *state = false;
                 });
-                if let Some(wp) = &wake_prewarm {
-                    tokio::spawn(trigger_wake_prewarm(wp.clone()));
+                if let Some(prewarm) = wake_prewarm.as_ref() {
+                    tokio::spawn(trigger_wake_prewarm(prewarm.clone(), conn.clone()));
                 }
             }
             Err(_) => {}

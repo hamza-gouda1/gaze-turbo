@@ -19,6 +19,8 @@ A successful update cancels active capture and waits for its threads to stop bef
 publishing the new settings and models. Failed preparation leaves the current run alone.
 Manual file edits, including `[duress]`, take effect after `sudo systemctl restart gazed`;
 the running daemon keeps its applied configuration if the file is edited or removed.
+Until you restart it, the GUI and `gaze config` refuse to save, so they cannot
+overwrite your edits with the settings the daemon is still running.
 
 ::: tip Editing config requires admin privileges
 The daemon requires authorization before saving changes. `gaze config` prompts
@@ -43,7 +45,7 @@ rgb = "primary"
 # emitter_enabled = false   # drive the IR emitter (requires ir)
 # ir_frame_width = 340      # force the IR resolution; set with ir_frame_height (requires ir)
 # ir_frame_height = 340
-# parallel_capture = "never" # "never", "auto", or "always" (requires ir)
+# parallel_capture = "auto"  # "never", "auto", or "always" (requires ir)
 dark_luma_threshold = 20
 auto_rotate = true          # turn frames upright on 2-in-1s in tablet mode
 
@@ -52,7 +54,7 @@ abort_if_ssh = true
 abort_if_lid_closed = true
 abort_before_first_resume = false
 require_confirmation_lock_screen = false
-require_confirmation_elevation = false
+require_confirmation_elevation = true
 require_attention = false
 resume_grace_ms = 0
 start_delay_ms = 0
@@ -93,10 +95,12 @@ Gaze always loads its `.onnx` models through ONNX Runtime. Cached models are
 checksum-verified; corrupt files trigger a fresh download, and replacements are
 published atomically after verification.
 
-RGB and IR use separate detector sessions. IR detector and recognizer sessions are
-loaded only when `cameras.ir` is configured. Each ONNX Runtime session uses at most
-two intra-op threads, sequential graph execution, and no thread-pool spinning;
-accelerator providers may manage additional threads of their own.
+RGB and IR use separate detector sessions. RGB detector, recognizer, and
+liveness sessions are loaded only when an RGB camera is configured, and IR
+detector and recognizer sessions only when an IR camera is configured. All
+ONNX Runtime sessions share one thread pool of up to four intra-op threads,
+with sequential graph execution and no thread-pool spinning; accelerator
+providers may manage additional threads of their own.
 
 The default uses the ONNX Runtime CPU execution provider:
 
@@ -156,7 +160,8 @@ Practical guidance:
 
 Templates only match the recognizer that enrolled them. After switching between
 a MobileFaceNet level and a ResNet50 level, re-enroll your faces. Until you do,
-those faces show 0 templates and face login falls back to your password.
+those faces show 0 templates, `gaze list-faces` and the face list in the app mark
+them as enrolled with a different model, and face login falls back to your password.
 Switching back to the original recognizer makes the old templates usable again.
 
 ### Custom level
@@ -179,7 +184,7 @@ RGB and IR similarity thresholds are independent for the custom level. The legac
 
 Supported policies:
 - `or`: auth succeeds if either RGB or IR matches.
-- `fallback_on_dark`: requires both, unless RGB is too dark (below `dark_luma_threshold`), in which case only IR is required.
+- `fallback_on_dark`: requires both, unless RGB is too dark (below `dark_luma_threshold`) or finds no face for half a second, in which case only IR is required.
 - `and`: auth succeeds only if both RGB and IR match.
 - `default`: a synonym for `fallback_on_dark`. It does not resolve to the policy
   the table above lists for the active level.
@@ -193,6 +198,12 @@ was captured and measured as too dark, or when the RGB camera cannot be used,
 for example because a video call already holds it. In that case Gaze logs the
 camera error and keeps going with IR instead of falling back to your password.
 `and` still fails, since it always needs both spectra.
+
+RGB that finds no face at all for a second counts as too dark too. Some cameras,
+such as libcamera sources on Intel IPU6 laptops, raise their gain in a dark room
+until the noise is brighter than `dark_luma_threshold`, so the frame never
+measures as dark. If RGB sees a face that does not match, IR alone is still not
+enough.
 
 ## Select a camera source
 
@@ -499,20 +510,22 @@ them untouched; restart with `sudo systemctl restart gazed` after editing.
 
 ### Parallel RGB + IR capture
 
-By default, verification captures the two cameras one at a time (RGB, then IR). Capturing sequentially rather than concurrently lets single-function webcams that cannot stream their RGB and IR sensors at once (for example the Logitech BRIO 4K, `046d:085e`) still use hybrid authentication, at the cost of latency: with `hybrid_policy = "and"` both spectra always run, so the two capture phases add up.
+By default (`parallel_capture = "auto"`), verification captures RGB and IR at the same time when they are separate hardware functions, and one at a time (RGB, then IR) when they share one. Capturing sequentially lets single-function webcams that cannot stream their RGB and IR sensors at once (for example the Logitech BRIO 4K, `046d:085e`) still use hybrid authentication, at the cost of latency: the two capture phases add up.
 
-If your camera can stream both sensors at once, `parallel_capture` restores the concurrent behavior:
+If a parallel attempt loses a camera stream anyway, gazed retries that attempt one camera at a time and keeps that camera pair serial until it restarts. To always capture serially:
 
 ```toml
 [cameras]
 ir = "/dev/video2"
-parallel_capture = "auto"
+parallel_capture = "never"
 ```
+
+Before this default changed, every save by `gaze config` or the GUI wrote `parallel_capture = "never"`. Gaze therefore changes `"never"` to `"auto"` once in a config with no top-level `version` key, and writes `version = 1` so a later `"never"` stays. If you had chosen `never` on purpose, set it again after upgrading.
 
 | Value | Behavior |
 | --- | --- |
-| `never` (default) | Always capture RGB, then IR. Works on every camera. |
-| `auto` | Capture in parallel only when RGB and IR are separate hardware functions. |
+| `never` | Always capture RGB, then IR. Works on every camera. |
+| `auto` (default) | Capture in parallel only when RGB and IR are separate hardware functions. |
 | `always` | Always capture in parallel. Choose this only after confirming your camera supports simultaneous streaming. |
 
 `auto` resolves each configured source to its `/dev/video*` node and compares the hardware function behind it (for USB cameras, the sysfs USB interface the node hangs off). Two nodes on the same function are substreams of one device that only streams one mode at a time, so they stay serial even though their node numbers differ. This is the BRIO case, where `/dev/video0` and `/dev/video2` share a single UVC function.
@@ -525,8 +538,8 @@ Some Windows Hello webcams expose their RGB and IR sensors through one USB Video
 Class function and cannot stream both at once. Enrollment still works because it
 captures only short bursts, but parallel RGB+IR verification can drop the IR
 stream mid-loop (`IR camera stream stopped unexpectedly`) and fall back to your
-password. If this happens after you enable `parallel_capture`, switch it back to
-`never`. Enrollment always captures from one camera at a time, regardless of
+password. gazed retries such an attempt one camera at a time; if it keeps
+happening, set `parallel_capture` to `never`. Enrollment always captures from one camera at a time, regardless of
 this setting.
 
 The Logitech BRIO 4K (`046d:085e`) is a known example. That's the original BRIO, not the newer Brio 300/500/100, which use different product IDs.
@@ -563,14 +576,14 @@ abort_if_ssh = true
 abort_if_lid_closed = true
 abort_before_first_resume = false
 require_confirmation_lock_screen = false
-require_confirmation_elevation = false
+require_confirmation_elevation = true
 require_attention = false
 resume_grace_ms = 0
 start_delay_ms = 0
 start_delay_scope = "screen_lock"
 ```
 
-`abort_if_ssh` asks logind whether the D-Bus caller's session is remote, falling back to the caller process environment and ancestry where logind is unreachable. `abort_if_lid_closed` reads ACPI lid state when available and is ignored on systems without a lid sensor. When logind is configured to suspend on lid close, a closed lid holds the attempt for up to 3 seconds instead of refusing it outright: if the suspend starts, face authentication resumes after wake rather than failing in the locker that came up on lid close. See [Suspend during an attempt](/guide/how-it-works#suspend-during-an-attempt).
+`abort_if_ssh` asks logind whether the D-Bus caller's session is remote, falling back to the caller process environment and ancestry where logind is unreachable. For elevation prompts (`sudo`, `su`, `doas`, `run0`, polkit and `pkexec`) it also refuses face authentication while the user has any open remote login session. A command started over SSH can reach those prompts through a process outside the SSH session, such as a tmux server started at the desk, `systemd-run --user`, or polkit's socket-activated agent helper, and the camera would see whoever sits at the desk. Lock screens and login greeters are not affected. While you are signed in over SSH, `sudo` at the desk asks for your password. `abort_if_lid_closed` reads ACPI lid state when available and is ignored on systems without a lid sensor. When logind is configured to suspend on lid close, a closed lid holds the attempt for up to 3 seconds instead of refusing it outright: if the suspend starts, face authentication resumes after wake rather than failing in the locker that came up on lid close. See [Suspend during an attempt](/guide/how-it-works#suspend-during-an-attempt).
 
 Aborting face authentication when you type a password is not a key in this file. It is a property of the PAM stack: [simultaneous mode](/guide/pam#what-gaze-installs) (`pam_gaze.so simultaneous`) stands Gaze down as soon as you submit a password, and [retry mode](/guide/pam#retry-after-a-rejected-password) (`pam_gaze.so retry`) gives face authentication one more attempt if that password turns out to be wrong.
 
@@ -581,6 +594,8 @@ Gaze arms the gate from logind's `PrepareForSleep` signal, the same signal `resu
 `require_attention` holds a face match until you face the camera with both eyes open for several frames in a row, so face authentication does not pass while you are looking away or asleep. It checks head pose and the duress eye-state model, not where your pupils point. The eye model loads even with `[duress]` off; if it cannot load, face authentication fails closed and falls through to the password. The setting is only read from `config.toml`, and saving from the GUI keeps it.
 
 `require_confirmation_lock_screen` and `require_confirmation_elevation` each add a manual intent check step after a successful face match, and can be toggled independently. `require_confirmation_lock_screen` covers the lock screen and login/greeter screens (e.g. GDM); `require_confirmation_elevation` covers elevated auth prompts (`sudo`, `su`, `doas`, `run0`, polkit, `pkexec`). Both PAM modules honor them.
+
+`require_confirmation_elevation` is on by default. Without it, any program running as you can start `sudo` on a pseudo-terminal it opened itself, or trigger a polkit prompt, and get root the moment your face is in view, with the camera light as the only sign. Your password would otherwise have stopped it. Turn it off only if you accept that trade. `require_confirmation_lock_screen` stays off by default, because unlocking your own session grants nothing a program already running in it lacks.
 
 When confirmation is disabled, a successful match replaces the camera prompt with "Face Verified." and authentication continues immediately without waiting for input.
 
@@ -664,10 +679,16 @@ sudo systemctl restart gazed
 Gaze manages these storage locations for you, so you do not need to configure them:
 
 - User embeddings: `/var/lib/gaze/users`
+- Account owners of those embeddings: `/var/lib/gaze/.gaze-owners`
 - Duress lockouts: `/var/lib/gaze/duress`
 - Downloaded models: `/var/cache/gaze`
 
 Models are auto-downloaded on first run if missing.
+
+Enrolled faces are stored by username, and Gaze records the UID of the account that owns them.
+If an account is deleted and a different account later gets the same name, Gaze deletes the old
+faces the first time the new account uses Gaze, so it never inherits them. Changing an account's
+UID has the same effect: enroll again afterwards.
 
 ## Encrypt face templates with the TPM
 

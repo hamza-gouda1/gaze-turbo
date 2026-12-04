@@ -1,5 +1,4 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
-// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use anyhow::Context;
@@ -62,6 +61,7 @@ const GDM_DCONF_OVERRIDE_CONTENT: &str =
     "[org/gnome/shell/extensions/gaze]\nenable-face-authentication=true\n";
 const CLAIM_TIMEOUT_SECS: u64 = 300;
 const VERIFY_TOO_DARK_TIMEOUT: Duration = Duration::from_secs(1);
+const VERIFY_RGB_FACELESS_GRACE: Duration = Duration::from_millis(500);
 const DURESS_LOCKED_DIAGNOSTIC: &str = "Face authentication is locked after a duress signal. Log in with your password, or run `gaze duress --clear`.";
 const LID_CLOSED_DIAGNOSTIC: &str = "The laptop lid is closed, so face authentication was skipped.";
 const DURESS_MODEL_MISSING_DIAGNOSTIC: &str = "Duress detection is on, but its eye model could not load, so closed eyes will not lock face authentication. Check `journalctl -u gazed`.";
@@ -77,7 +77,6 @@ const VERIFY_NO_USABLE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Hybrid verify runs one camera at a time for single-function UVC devices (e.g. Logitech
 /// Brio). Caps the RGB phase so it yields to IR even without a match. See `verify_start`.
 const VERIFY_SERIAL_RGB_BUDGET: Duration = Duration::from_secs(4);
-const VERIFY_WATCHDOG_POLL: Duration = Duration::from_millis(250);
 const LID_SLEEP_WAIT: Duration = Duration::from_secs(3);
 const SSH_PROC_CHAIN_MAX_DEPTH: usize = 16;
 
@@ -121,7 +120,10 @@ pub struct WarmIrSlot {
 
 pub type WarmIrHandle = Arc<std::sync::Mutex<Option<WarmIrSlot>>>;
 
+static WARM_IR_EPOCH: AtomicU64 = AtomicU64::new(0);
+
 pub fn clear_warm_ir(warm_ir: &WarmIrHandle) {
+    WARM_IR_EPOCH.fetch_add(1, Ordering::SeqCst);
     let stale = warm_ir.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(slot) = stale {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -637,8 +639,7 @@ mod tests {
         assert!(ModelSessions::load(&model, &model, &Config::default()).is_err());
     }
 
-    #[test]
-    fn rgb_only_skips_ir_and_dual_spectrum_uses_independent_sessions() {
+    fn identity_model() -> (tempfile::TempDir, gaze_vision::inference::ModelFile) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("identity.onnx");
         let identity = [
@@ -650,6 +651,12 @@ mod tests {
         ];
         std::fs::write(&path, identity).unwrap();
         let model = gaze_vision::inference::ModelFile::verify(path, None).unwrap();
+        (directory, model)
+    }
+
+    #[test]
+    fn rgb_only_skips_ir_and_dual_spectrum_uses_independent_sessions() {
+        let (_directory, model) = identity_model();
         let mut config = Config::default();
         let rgb_only = ModelSessions::load(&model, &model, &config).unwrap();
         assert!(rgb_only.rgb.is_some());
@@ -664,17 +671,7 @@ mod tests {
 
     #[test]
     fn ir_only_skips_rgb_sessions() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("identity.onnx");
-        let identity = [
-            8, 8, 18, 4, 103, 97, 122, 101, 58, 87, 10, 16, 10, 1, 120, 18, 1, 121, 34, 8, 73, 100,
-            101, 110, 116, 105, 116, 121, 18, 9, 103, 97, 122, 101, 45, 116, 101, 115, 116, 90, 27,
-            10, 1, 120, 18, 22, 10, 20, 8, 1, 18, 16, 10, 2, 8, 1, 10, 2, 8, 3, 10, 2, 8, 2, 10, 2,
-            8, 2, 98, 27, 10, 1, 121, 18, 22, 10, 20, 8, 1, 18, 16, 10, 2, 8, 1, 10, 2, 8, 3, 10,
-            2, 8, 2, 10, 2, 8, 2, 66, 2, 16, 13,
-        ];
-        std::fs::write(&path, identity).unwrap();
-        let model = gaze_vision::inference::ModelFile::verify(path, None).unwrap();
+        let (_directory, model) = identity_model();
         let mut config = Config::default();
         config.cameras.rgb = "".into();
         config.cameras.ir = "/dev/video2".into();
@@ -981,7 +978,6 @@ mod tests {
 
         assert_ne!(defaults.security.level, hardened.security.level);
         assert!(!defaults.auth.require_confirmation_lock_screen);
-        assert!(!defaults.auth.require_confirmation_elevation);
     }
 
     #[tokio::test]

@@ -47,6 +47,7 @@ const GAZE_DBUS_INTERFACE = `
 const GazeProxy = Gio.DBusProxy.makeProxyWrapper(GAZE_DBUS_INTERFACE);
 
 const FACE_SERVICE_NAME = "gdm-face";
+const FACE_START_DELAY_MS = 300;
 // GNOME 51 moved these out of gdm/util.js without leaving a re-export behind.
 // The values are part of the GDM wire protocol, so hardcoding is safe.
 const MESSAGE_TYPE = Util.MessageType ?? {
@@ -944,7 +945,7 @@ export default class GazeFaceAuthExtension extends Extension {
           return;
         }
 
-        let hintText = "Password";
+        let hintText = safeGettext("Password");
         if (request) {
           const trimmed = request.trim();
           if (
@@ -1256,6 +1257,10 @@ export default class GazeFaceAuthExtension extends Extension {
         });
       };
 
+      const startFaceOnMessage = (services, serviceName) => {
+        if (serviceName !== FACE_SERVICE_NAME) services._gazeStartFace?.();
+      };
+
       // gdm-face is not a mechanism AuthServicesLegacy knows about, so each
       // handler below would drop its messages as belonging to an unselected
       // mechanism. We intercept them and route them ourselves.
@@ -1269,11 +1274,27 @@ export default class GazeFaceAuthExtension extends Extension {
           (original) => {
             return function (...args) {
               const result = original.apply(this, args);
-              try {
-                beginFaceOnServices(this);
-              } catch (e) {
-                logError(e, "[gaze] Failed to start face authentication");
-              }
+              const cancellable = this._cancellable;
+              const start = () => {
+                if (this._gazeStartFace !== start) return;
+                this._gazeStartFace = null;
+                if (
+                  extension._gazeEnableToken === enableToken &&
+                  this._cancellable === cancellable &&
+                  !cancellable?.is_cancelled()
+                ) {
+                  try {
+                    beginFaceOnServices(this);
+                  } catch (e) {
+                    logError(e, "[gaze] Failed to start face authentication");
+                  }
+                }
+              };
+              this._gazeStartFace = start;
+              GLib.timeout_add(GLib.PRIORITY_DEFAULT, FACE_START_DELAY_MS, () => {
+                start();
+                return GLib.SOURCE_REMOVE;
+              });
               return result;
             };
           },
@@ -1284,6 +1305,7 @@ export default class GazeFaceAuthExtension extends Extension {
           "_handleOnInfo",
           (original) => {
             return function (serviceName, info) {
+              startFaceOnMessage(this, serviceName);
               const text = info?.trim();
               if (text) {
                 if (isConfirmationMessage(text)) {
@@ -1330,7 +1352,12 @@ export default class GazeFaceAuthExtension extends Extension {
 
                 if (FACE_STATUS_UPDATES.has(text)) {
                   emitFilterMessages(this, serviceName, MESSAGE_TYPE.HINT);
-                  emitQueueMessage(this, serviceName, text, MESSAGE_TYPE.HINT);
+                  emitQueueMessage(
+                    this,
+                    serviceName,
+                    safeGettext(text),
+                    MESSAGE_TYPE.HINT,
+                  );
                   return;
                 }
               }
@@ -1396,6 +1423,7 @@ export default class GazeFaceAuthExtension extends Extension {
         ]) {
           injectionManager.overrideMethod(authProto, method, (original) => {
             return function (serviceName, query) {
+              startFaceOnMessage(this, serviceName);
               if (isConfirmationMessage(query)) {
                 emitFilterMessages(this, serviceName, MESSAGE_TYPE.HINT);
                 emitAskQuestion(this, serviceName, GAZE_REQUIRE_CONFIRMATION, secret);
@@ -1649,16 +1677,16 @@ export default class GazeFaceAuthExtension extends Extension {
 
           if (faceActive && fpActive) {
             return this._fingerprintReaderType === 2
-              ? "(or look at the camera or swipe finger)"
-              : "(or look at the camera or place finger on reader)";
+              ? safeGettext("(or look at the camera or swipe finger)")
+              : safeGettext("(or look at the camera or place finger on reader)");
           }
 
-          if (faceActive) return "(or look at the camera)";
+          if (faceActive) return safeGettext(FACE_HINT_TEXT);
 
           if (fpActive) {
             return this._fingerprintReaderType === 2
-              ? "(or swipe finger across reader)"
-              : "(or place finger on reader)";
+              ? safeGettext("(or swipe finger across reader)")
+              : safeGettext("(or place finger on reader)");
           }
 
           return null;
@@ -1735,7 +1763,11 @@ export default class GazeFaceAuthExtension extends Extension {
 
               if (FACE_STATUS_UPDATES.has(text)) {
                 this._filterServiceMessages(serviceName, MESSAGE_TYPE.HINT);
-                this._queueMessage(serviceName, text, MESSAGE_TYPE.HINT);
+                this._queueMessage(
+                  serviceName,
+                  safeGettext(text),
+                  MESSAGE_TYPE.HINT,
+                );
                 return;
               }
             }

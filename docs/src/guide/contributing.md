@@ -35,6 +35,8 @@ Gaze is licensed under the [GNU General Public License, version 3 or later](http
   ```
 
   Shell scripts use `#` comments and place the header directly below the shebang.
+  Files that cannot hold a comment, such as JSON, lockfiles and PAM profiles, get an
+  entry in [`REUSE.toml`](https://github.com/GunduLabs/gaze/blob/main/REUSE.toml) instead.
 
 - Do not copy code into Gaze from projects under a license that is incompatible with GPLv3, and do not add dependencies that cannot be distributed alongside GPLv3 code. `just audit` does not check licenses, so check the license of any new dependency yourself.
 - New crate manifests inherit the license from the workspace with `license.workspace = true`; new packaging files must declare `GPL-3.0-or-later`.
@@ -71,10 +73,21 @@ just test
 just audit
 ```
 
+If you changed a shell script (the installer, package scriptlets, or anything in
+`scripts/`), also run `just lint-shell`. If you added a file, run `just lint-reuse`
+(needs the [`reuse`](https://reuse.readthedocs.io/) tool).
+
 If you changed the `Justfile`, also run:
 
 ```bash
 just --fmt --check
+```
+
+If you changed a translation, or text in a desktop, metainfo, polkit, or KCM metadata file, also run:
+
+```bash
+just sync-translations
+just check-translations
 ```
 
 If you changed packaging files, scripts, systemd units, DBus policy, PAM integration, or GNOME extension packaging, build at least the affected package format:
@@ -94,6 +107,26 @@ just check-pam-link
 `just build-rust` and every package build run this check already, so a failure
 there means a dependency reached `pam_gaze.so` that must not be in it. See
 [the warning in the development guide](/guide/development#build-and-test-rust-components).
+
+## Translations
+
+The graphical surfaces are translated with gettext `.po` files. The CLI, the daemon, PAM prompts, and these docs stay in English.
+
+| Surface | Catalogs |
+| --- | --- |
+| KDE System Settings page | `integrations/kde/kcm/po/<lang>/kcm_gaze.po` |
+| GNOME Shell extension and preferences | `integrations/gnome-shell/po/<lang>.po` |
+| Cinnamon extension and settings | `integrations/cinnamon/po/<lang>.po` |
+| Launchers, app store metadata, polkit prompts | `packaging/po/<lang>.po` |
+
+- To fix a translation, edit its `msgstr`. Keep every `{placeholder}`, `%1`, command, and product name unchanged.
+- Entries marked `#, fuzzy` or left empty are not shipped; users see the English text instead.
+- When you reword English text, update the matching `msgid` in each catalog, or that string falls back to English.
+- To add a language, add one catalog per surface. No build file lists languages.
+- `packaging/po` is copied into the launchers, metainfo, polkit policy, and KCM metadata by `just sync-translations`. Commit its output and do not edit the translated lines by hand.
+- Never translate `GAZE_*` codes or text that PAM clients match on, such as `Face Verified. Press Enter to confirm.`
+
+Start wording from GNOME, KDE, or Android in that language so Gaze matches the rest of the desktop. The existing catalogs were drafted with an AI tool against those projects, so corrections from native speakers are welcome.
 
 ## Tests
 

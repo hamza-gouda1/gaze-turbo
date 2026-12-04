@@ -65,8 +65,8 @@ default:
 [group("build")]
 build-rust: prepare-ort prepare-opencv && _stage-opencv
     {{ opencv_env }} cargo build --locked -p gazed --release
-    {{ opencv_env }} cargo build --locked -p gaze-cli {{ gui_pkg }} -p pam-gaze -p pam-gaze-grosshack --release
-    scripts/check-pam-link.sh target/release/libpam_gaze.so target/release/libpam_gaze_grosshack.so
+    {{ opencv_env }} cargo build --locked -p gaze-cli {{ gui_pkg }} -p pam-gaze --release
+    scripts/check-pam-link.sh target/release/libpam_gaze.so
 
 # Stage the gaze-kde System Settings files in dist/kcm
 [arg("format", pattern="deb|rpm|archlinux")]
@@ -91,6 +91,13 @@ build-kcm format="rpm":
         exit 1
         ;;
     esac
+
+# Compile the GNOME and Cinnamon extension translations into dist/locale
+[group("build")]
+build-locales:
+    rm -rf dist/locale
+    scripts/build-locales.sh integrations/gnome-shell/po dist/locale/gnome/usr/share/gnome-shell/extensions/gaze@gundulabs.com/locale
+    scripts/build-locales.sh integrations/cinnamon/po dist/locale/cinnamon/usr/share/locale
 
 [private]
 prepare-ort:
@@ -233,11 +240,26 @@ _nfpm config format:
         fi
     fi
 
+    # build-locales stages one catalog per language.
+    export LOCALE_CONTENTS="  # unused for {{ config }}"
+    if grep -q 'LOCALE_CONTENTS' {{ quote(config) }}; then
+        case {{ quote(config) }} in
+        *cinnamon*) locales=dist/locale/cinnamon ;;
+        *) locales=dist/locale/gnome ;;
+        esac
+        [ -d "$locales" ] || { echo "_nfpm: {{ config }} ships $locales, which is not staged; run just build-locales" >&2; exit 1; }
+        LOCALE_CONTENTS=""
+        while read -r src; do
+            printf -v entry '  - src: "%s"\n    dst: "%s"\n    file_info:\n      mode: 0644\n' "$src" "${src#"$locales"}"
+            LOCALE_CONTENTS+=$entry
+        done < <(find "$locales" -type f | sort)
+    fi
+
     needed() { objdump -p "${binaries[@]}" | awk '/NEEDED/ { print $2 }' | sort -u; }
 
     for module in "${binaries[@]}"; do
         case "$module" in
-        */libpam_gaze.so|*/libpam_gaze_grosshack.so) scripts/check-pam-link.sh "$module" ;;
+        */libpam_gaze.so) scripts/check-pam-link.sh "$module" ;;
         esac
     done
     export OPENCV_CONTENTS="  # unused for {{ config }}"
@@ -346,7 +368,7 @@ _nfpm config format:
     esac
 
     tmp_config=$(mktemp)
-    envsubst '$MULTIARCH $OPENCV_CONTENTS $OPENCV_DEPENDS $DEB_LIB_DEPENDS $RPM_LIB_DEPENDS $RPM_GSTREAMER_BASE $RPM_GSTREAMER_GOOD $RPM_GSTREAMER_PIPEWIRE $KCM_CONTENTS $KCM_DEPENDS $KCM_RECOMMENDS' < {{ quote(config) }} > "$tmp_config"
+    envsubst '$MULTIARCH $OPENCV_CONTENTS $OPENCV_DEPENDS $DEB_LIB_DEPENDS $RPM_LIB_DEPENDS $RPM_GSTREAMER_BASE $RPM_GSTREAMER_GOOD $RPM_GSTREAMER_PIPEWIRE $KCM_CONTENTS $KCM_DEPENDS $KCM_RECOMMENDS $LOCALE_CONTENTS' < {{ quote(config) }} > "$tmp_config"
     {{ quote(nfpm) }} pkg -f "$tmp_config" --packager {{ format }} --target dist/packages
     rm -f "$tmp_config"
 
@@ -465,6 +487,14 @@ _verify-package format:
         [ ${#missing[@]} -eq 0 ] || fail "$base does not ship: ${missing[*]}"
     }
 
+    want_link() {
+        local p
+        for p in "$@"; do
+            awk -F'\t' -v p="$p" '$1 == p && $2 == "l" { found = 1 } END { exit !found }' <<< "$rows" ||
+                fail "$base does not ship $p as a symlink"
+        done
+    }
+
     want_size() {
         local size
         size=$(awk -F'\t' -v p="$1" '$1 == p && $2 == "f" { print $3; exit }' <<< "$rows")
@@ -576,7 +606,7 @@ _verify-package format:
             /usr/lib/security/pam_gaze.so /usr/lib/security/pam_gaze_grosshack.so \
             /usr/share/pam-configs/gaze /usr/share/pam-configs/gaze-simultaneous
         want_size "/lib/{{ multiarch }}/security/pam_gaze.so" 20000
-        want_size "/lib/{{ multiarch }}/security/pam_gaze_grosshack.so" 20000
+        want_link "/lib/{{ multiarch }}/security/pam_gaze_grosshack.so"
         for module in pam_gaze pam_gaze_grosshack; do
             target=$(dpkg-deb -c "$pkg" | sed -n "s#.* \./usr/lib/security/${module}\.so -> ##p")
             [ "$target" = "/lib/{{ multiarch }}/security/${module}.so" ] || {
@@ -595,7 +625,7 @@ _verify-package format:
         want_files /usr/lib64/security/pam_gaze.so /usr/lib64/security/pam_gaze_grosshack.so \
             /usr/share/gaze/gaze-gdm-camera.pp /usr/share/gaze/gaze-greeter-keyring.pp
         want_size /usr/lib64/security/pam_gaze.so 20000
-        want_size /usr/lib64/security/pam_gaze_grosshack.so 20000
+        want_link /usr/lib64/security/pam_gaze_grosshack.so
         if [ -n "$suse" ]; then
             want_files /usr/lib/pam-config.d/gaze.conf
             want_depends pam pam-config
@@ -614,7 +644,7 @@ _verify-package format:
     archlinux)
         want_files /usr/lib/security/pam_gaze.so /usr/lib/security/pam_gaze_grosshack.so
         want_size /usr/lib/security/pam_gaze.so 20000
-        want_size /usr/lib/security/pam_gaze_grosshack.so 20000
+        want_link /usr/lib/security/pam_gaze_grosshack.so
         want_scripts post_upgrade
         want_depends pam tpm2-tss
         want_opencv /usr/bin/gazed /usr/bin/gaze
@@ -641,6 +671,7 @@ _verify-package format:
     want_files /usr/share/gnome-shell/extensions/gaze@gundulabs.com/metadata.json \
         /usr/share/gnome-shell/extensions/gaze@gundulabs.com/extension.js \
         /usr/share/gnome-shell/extensions/gaze@gundulabs.com/prefs.js \
+        /usr/share/gnome-shell/extensions/gaze@gundulabs.com/locale/de/LC_MESSAGES/gaze@gundulabs.com.mo \
         /usr/share/glib-2.0/schemas/org.gnome.shell.extensions.gaze.gschema.xml \
         /etc/dconf/db/gdm.d/00-gaze-defaults /usr/share/gaze/dconf-profile-gdm \
         /etc/pam.d/gdm-face
@@ -655,7 +686,8 @@ _verify-package format:
     load gaze-cinnamon-extension
     want_files /usr/share/cinnamon/extensions/gaze@gundulabs.com/metadata.json \
         /usr/share/cinnamon/extensions/gaze@gundulabs.com/extension.js \
-        /usr/share/cinnamon/extensions/gaze@gundulabs.com/settings-schema.json
+        /usr/share/cinnamon/extensions/gaze@gundulabs.com/settings-schema.json \
+        /usr/share/locale/de/LC_MESSAGES/gaze@gundulabs.com.mo
     want_depends cinnamon
     ok "$base ships the Cinnamon extension files"
 
@@ -674,6 +706,7 @@ _verify-package format:
     if grep -Eq '^/usr/lib(64)?/([^/]+/)?qt6/plugins/plasma/kcms/systemsettings/kcm_gaze\.so$' <<< "$paths"; then
         want_files /usr/share/applications/kcm_gaze.desktop \
             /usr/share/applications/com.gundulabs.Gaze.Settings.desktop \
+            /usr/share/locale/de/LC_MESSAGES/kcm_gaze.mo \
             /usr/share/icons/hicolor/scalable/apps/com.gundulabs.Gaze.Settings.svg
         case "{{ format }}" in
         deb) want_depends qml6-module-org-kde-kirigami qml6-module-org-kde-kcmutils ;;
@@ -688,7 +721,7 @@ _verify-package format:
         want_files "$legacy_entry"
     fi
     want_size /usr/bin/gaze-kde-pam 1000
-    want_scripts "$post" "$postun"
+    want_scripts "$post" "$preun" "$postun"
     if [ "{{ format }}" = archlinux ]; then
         want_scripts post_upgrade
     fi
@@ -731,7 +764,7 @@ package format: build-rust build-selinux (build-kcm format) && (package-prebuilt
 # Package already-built artifacts for a given packager
 [arg("format", pattern="deb|rpm|archlinux")]
 [group("package")]
-package-prebuilt format: _dist-packages prepare-ort
+package-prebuilt format: _dist-packages prepare-ort build-locales
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -804,13 +837,14 @@ srpm: _dist-packages _srpm-sources
     export SCRIPTLET_OMARCHY_PREUN="$(cat packaging/scriptlets/prerm-omarchy.sh)"
     export SCRIPTLET_OMARCHY_POST="$(cat packaging/scriptlets/postinst-omarchy.sh)"
     export SCRIPTLET_KDE_POST="$(cat packaging/scriptlets/postinst-kde.sh)"
+    export SCRIPTLET_KDE_PREUN="$(cat packaging/scriptlets/prerm-kde.sh)"
     export SCRIPTLET_KDE_POSTUN="$(cat packaging/scriptlets/postrm-kde.sh)"
     export SCRIPTLET_HYPRLOCK_POST="$(cat packaging/scriptlets/postinst-hyprlock.sh)"
     export SCRIPTLET_HYPRLOCK_POSTUN="$(cat packaging/scriptlets/postrm-hyprlock.sh)"
 
     mkdir -p "{{ srpm_topdir }}/SPECS"
     spec="{{ srpm_topdir }}/SPECS/gaze.spec"
-    envsubst '$VERSION $PACKAGE_RELEASE $ORT_VERSION $CHANGELOG_DATE $SCRIPTLET_MAIN_POST $SCRIPTLET_EXTENSION_POST $SCRIPTLET_EXTENSION_POSTUN $SCRIPTLET_HYPRLOCK_POST $SCRIPTLET_HYPRLOCK_POSTUN $SCRIPTLET_KDE_POST $SCRIPTLET_KDE_POSTUN' \
+    envsubst '$VERSION $PACKAGE_RELEASE $ORT_VERSION $CHANGELOG_DATE $SCRIPTLET_MAIN_POST $SCRIPTLET_EXTENSION_POST $SCRIPTLET_EXTENSION_POSTUN $SCRIPTLET_OMARCHY_PREUN $SCRIPTLET_OMARCHY_POST $SCRIPTLET_HYPRLOCK_POST $SCRIPTLET_HYPRLOCK_POSTUN $SCRIPTLET_KDE_POST $SCRIPTLET_KDE_PREUN $SCRIPTLET_KDE_POSTUN' \
         < packaging/rpm/gaze.spec.in > "$spec"
 
     {{ quote(rpmbuild) }} -bs "$spec" --define "_topdir $PWD/{{ srpm_topdir }}"
@@ -877,7 +911,7 @@ audit:
 # Verify PAM links only system libraries and the main module's TPM libraries
 [group("checks")]
 check-pam-link:
-    scripts/check-pam-link.sh target/release/libpam_gaze.so target/release/libpam_gaze_grosshack.so
+    scripts/check-pam-link.sh target/release/libpam_gaze.so
 
 # Run clippy lints across the workspace
 [group("checks")]
@@ -885,10 +919,30 @@ lint: prepare-opencv
     @{{ gui_notice }}
     {{ opencv_env }} cargo clippy --workspace {{ gui_exclude }} --all-targets -- -D warnings
 
+# Lint every tracked shell script, including the installer and package scriptlets
+[group("checks")]
+lint-shell:
+    git ls-files -z '*.sh' integrations/kde/gaze-kde-pam integrations/omarchy/gaze-omarchy scripts/pre-commit | xargs -0 shellcheck -S warning
+
+# Check that every file declares its copyright and license (REUSE)
+[group("checks")]
+lint-reuse:
+    reuse lint
+
 # Check formatting (does not write)
 [group("checks")]
 fmt-check:
     cargo fmt --all -- --check
+
+# Check the translation catalogs and the metadata generated from them
+[group("checks")]
+check-translations:
+    python3 scripts/sync-translations.py --check
+
+# Regenerate the translated desktop, metainfo, polkit and KCM metadata
+[group("dev")]
+sync-translations:
+    python3 scripts/sync-translations.py
 
 # Apply formatting
 [group("dev")]
@@ -898,7 +952,7 @@ fmt:
 # Also enables TPM template encryption when a TPM is present; GAZE_DEV_TPM=0 skips it.
 # Link the installed system runtime to this checkout's release build
 [group("dev")]
-dev-link-system: build-rust
+dev-link-system: build-rust build-locales
     sudo GAZE_DEV_TPM="${GAZE_DEV_TPM:-1}" scripts/dev-link-system.sh enable
 
 # Restore package-installed files that dev-link-system replaced

@@ -1,5 +1,4 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
-// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use gstreamer::prelude::*;
@@ -20,6 +19,7 @@ pub use source::*;
 
 const REALTEK_IR_YUY2_WIDTH: u32 = 640;
 const REALTEK_IR_YUY2_HEIGHT: u32 = 480;
+const CAPTURE_FRAME_HEIGHT: i32 = 480;
 const REQUIRED_CAMERA_ELEMENTS: [&str; 7] = [
     "appsink",
     "decodebin",
@@ -89,7 +89,7 @@ impl PrewarmedIrCamera {
     }
 
     pub(super) fn matches(&self, node: &str, frame_size: Option<(u32, u32)>) -> bool {
-        self.node == node && self.camera.node() == node && self.frame_size == frame_size
+        self.node == node && self.frame_size == frame_size
     }
 }
 
@@ -526,6 +526,10 @@ impl Camera {
                     stream_error: None,
                 });
             }
+            info!(
+                prewarmed_node = %warm.node,
+                "Discarding pre-warmed IR camera that does not match this capture"
+            );
         }
         Self::open_privileged_kind(
             camera_source,
@@ -574,6 +578,11 @@ impl Camera {
         let Some(node) = resolve_privileged_node(camera_source, want_color, opt_in.enabled) else {
             let err = if camera_disconnected(camera_source, want_color, opt_in.enabled) {
                 anyhow::anyhow!("camera {camera_source:?} is not connected")
+            } else if parse_usb_spec(camera_source).is_some() {
+                anyhow::anyhow!(
+                    "camera {camera_source:?} is connected but has no usable {} video node",
+                    if want_color { "color" } else { "IR" }
+                )
             } else {
                 anyhow::anyhow!(
                     "refusing privileged capture of {camera_source:?}: no backing /dev/video node \
@@ -605,7 +614,11 @@ impl Camera {
                         stream_error: None,
                     });
                 }
-                Err(err) if device_is_busy(&format!("{err:#}")) => return Err(err),
+                Err(err) if device_is_busy(&format!("{err:#}")) => {
+                    anyhow::bail!(
+                        "The camera is already in use by another program ({camera_source}): {err:#}"
+                    );
+                }
                 Err(err) => {
                     info!(
                         node = %node,
@@ -615,6 +628,7 @@ impl Camera {
                 }
             }
         }
+        gstreamer::init()?;
         let src_element = format!("v4l2src device={node}");
         Self::open_with_frame_size_fallback(camera_source, frame_size, |size| {
             retry_while_busy(&node, PRIVILEGED_BUSY_RETRY_DELAY, || {
@@ -843,7 +857,7 @@ impl Camera {
         // Pin only height and PAR: adding width squishes 16:9 to 4:3; dropping PAR stretches it.
         let caps = gstreamer::Caps::builder("video/x-raw")
             .field("format", "BGR")
-            .field("height", 480)
+            .field("height", CAPTURE_FRAME_HEIGHT)
             .field("pixel-aspect-ratio", gstreamer::Fraction::new(1, 1))
             .build();
         appsink.set_caps(Some(&caps));
@@ -852,9 +866,7 @@ impl Camera {
         appsink.set_max_buffers(1);
         // libcamerasrc timestamps do not follow the pipeline clock (seen on Intel IPU6), so a
         // synchronising sink stalls after the first frame. Capture wants the newest frame now.
-        if src_element.trim_start().starts_with("libcamerasrc") {
-            appsink.set_sync(false);
-        }
+        appsink.set_sync(false);
 
         Self::start_pipeline(&pipeline, camera_source)?;
 
@@ -1096,6 +1108,39 @@ impl GStreamerCamera {
     }
 }
 
+pub fn frame_mean_luma(frame: &Mat) -> anyhow::Result<u8> {
+    let size = frame.size()?;
+    let pixel_count = (size.width.max(0) * size.height.max(0)) as usize;
+    if pixel_count == 0 {
+        return Ok(0);
+    }
+
+    let channels = frame.channels() as usize;
+    if channels == 0 {
+        return Ok(0);
+    }
+
+    let bytes = frame.data_bytes()?;
+    let total: u64 = bytes
+        .chunks_exact(channels)
+        .take(pixel_count)
+        .map(|pixel| {
+            let luminance = if channels >= 3 {
+                let b = pixel[0] as u32;
+                let g = pixel[1] as u32;
+                let r = pixel[2] as u32;
+                (77 * r + 150 * g + 29 * b) >> 8
+            } else {
+                pixel.iter().map(|&v| v as u32).sum::<u32>() / channels as u32
+            };
+            luminance as u64
+        })
+        .sum();
+
+    let mean = total / pixel_count as u64;
+    Ok(mean as u8)
+}
+
 fn camera_pipeline(
     src_element: &str,
     force_ir_yuy2: bool,
@@ -1130,39 +1175,6 @@ impl Iterator for Camera {
             }
         }
     }
-}
-
-pub fn frame_mean_luma(frame: &Mat) -> anyhow::Result<u8> {
-    let size = frame.size()?;
-    let pixel_count = (size.width.max(0) * size.height.max(0)) as usize;
-    if pixel_count == 0 {
-        return Ok(0);
-    }
-
-    let channels = frame.channels() as usize;
-    if channels == 0 {
-        return Ok(0);
-    }
-
-    let bytes = frame.data_bytes()?;
-    let total: u64 = bytes
-        .chunks_exact(channels)
-        .take(pixel_count)
-        .map(|pixel| {
-            let luminance = if channels >= 3 {
-                let b = pixel[0] as u32;
-                let g = pixel[1] as u32;
-                let r = pixel[2] as u32;
-                (77 * r + 150 * g + 29 * b) >> 8
-            } else {
-                pixel.iter().map(|&v| v as u32).sum::<u32>() / channels as u32
-            };
-            luminance as u64
-        })
-        .sum();
-
-    let mean = total / pixel_count as u64;
-    Ok(mean as u8)
 }
 
 #[cfg(test)]
