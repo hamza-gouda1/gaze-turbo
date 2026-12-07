@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
+# SPDX-FileCopyrightText: 2026 Hamza Gouda
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 name: CI
@@ -10,6 +11,7 @@ on:
   pull_request:
     branches:
       - "main"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -103,8 +105,8 @@ jobs:
       - name: Run clippy
         run: just lint
 
-  build:
-    name: Build
+  build-and-test:
+    name: Build & Test
     runs-on: ubuntu-latest
 
     steps:
@@ -118,40 +120,21 @@ jobs:
         uses: ./.github/actions/setup-build
         with:
           just-version: ${{ env.JUST_VERSION }}
-          cache-key: ci-build-v1
+          cache-key: ci-build-v2
 
       - name: Build release binaries
         env:
-          CARGO_BUILD_JOBS: 2
+          CARGO_BUILD_JOBS: 4
         run: just build-rust
-
-  test:
-    name: Test
-    needs: build
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-
-      - name: Set up build environment
-        uses: ./.github/actions/setup-build
-        with:
-          just-version: ${{ env.JUST_VERSION }}
-          cache-key: ci-build-v1
-          save-cache: "false"
 
       - name: Run tests
         env:
-          CARGO_BUILD_JOBS: 2
+          CARGO_BUILD_JOBS: 4
         run: just test
 
       - name: Run inference tests with OpenVINO
         env:
-          CARGO_BUILD_JOBS: 2
+          CARGO_BUILD_JOBS: 4
         run: just test-openvino
 
   gnome-shell:
@@ -216,6 +199,7 @@ jobs:
 
   package:
     name: Package (${{ matrix.format }}${{ matrix.distro && format(', {0}', matrix.distro) || '' }})
+    if: ${{ github.repository == 'GunduLabs/gaze' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     container: ${{ matrix.container }}
     env:
@@ -408,7 +392,7 @@ jobs:
       - name: Build workspace
         if: ${{ matrix.format != 'srpm' }}
         env:
-          CARGO_BUILD_JOBS: 2
+          CARGO_BUILD_JOBS: 4
           RUSTFLAGS: -Cdebuginfo=0
           GAZE_OPENCV: ${{ matrix.format == 'archlinux' && 'static' || 'system' }}
         run: just build-rust
@@ -435,6 +419,7 @@ jobs:
 
   package-flatpak:
     name: Package (flatpak, ${{ matrix.arch }})
+    if: ${{ github.repository == 'GunduLabs/gaze' || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

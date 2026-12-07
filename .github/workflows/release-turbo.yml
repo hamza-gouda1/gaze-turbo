@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 Hamza Gouda
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Release Turbo
+
+on:
+  push:
+    tags:
+      - "v*-turbo.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag or ref to build and release (e.g. v0.6.1-turbo.1)"
+        required: true
+        type: string
+
+concurrency:
+  group: release-turbo-${{ inputs.tag || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  JUST_VERSION: 1.59.0
+
+jobs:
+  release:
+    name: Build & Publish Turbo Release (linux-x86_64)
+    if: ${{ github.repository != 'GunduLabs/gaze' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up build environment
+        uses: ./.github/actions/setup-build
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+          cache-key: release-turbo-v1
+
+      - name: Build release daemon
+        env:
+          CARGO_BUILD_JOBS: 4
+        run: cargo build --locked --release -p gazed
+
+      - name: Verify daemon binary
+        run: |
+          test -x target/release/gazed
+          ls -lh target/release/gazed
+
+      - name: Package release artifacts and checksums
+        run: |
+          mkdir -p dist/release
+          bundle_name="gaze-turbo-${RELEASE_TAG}-linux-x86_64"
+          stage_dir="dist/release/${bundle_name}"
+          mkdir -p "${stage_dir}/scripts"
+          cp target/release/gazed "${stage_dir}/gazed"
+          cp scripts/install-local.sh "${stage_dir}/scripts/"
+          cp scripts/rollback-stock.sh "${stage_dir}/scripts/"
+          cp scripts/benchmark-gaze.sh "${stage_dir}/scripts/"
+          cp README.md LICENSE "${stage_dir}/"
+          chmod 0755 "${stage_dir}/gazed" "${stage_dir}/scripts/"*.sh
+          tar -C dist/release -czf "dist/release/${bundle_name}.tar.gz" "${bundle_name}"
+          cp target/release/gazed "dist/release/gazed-linux-x86_64"
+          (cd dist/release && sha256sum "${bundle_name}.tar.gz" "gazed-linux-x86_64" > SHA256SUMS)
+          ls -lh dist/release/
+          cat dist/release/SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Gaze Turbo ${{ env.RELEASE_TAG }}"
+          generate_release_notes: true
+          files: |
+            dist/release/gaze-turbo-*-linux-x86_64.tar.gz
+            dist/release/gazed-linux-x86_64
+            dist/release/SHA256SUMS

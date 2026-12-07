@@ -55,7 +55,7 @@ jobs:
 
   deploy:
     name: Deploy
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && github.repository == 'GunduLabs/gaze') }}
+    if: ${{ github.repository == 'GunduLabs/gaze' && github.event_name != 'pull_request' }}
     needs: build
     runs-on: ubuntu-latest
     concurrency:

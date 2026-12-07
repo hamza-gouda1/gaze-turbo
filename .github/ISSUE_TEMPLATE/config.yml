@@ -1,25 +1,22 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
+# SPDX-FileCopyrightText: 2026 Hamza Gouda
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 blank_issues_enabled: false
 
 contact_links:
-  - name: Troubleshooting checklist
+  - name: Upstream stock Gaze bug, packaging, or desktop integration issue
+    url: https://github.com/GunduLabs/gaze/issues/new/choose
+    about: Issues reproducible on stock /usr/bin/gazed, apt/dnf/AUR/Flatpak/Nix packages, or GNOME/KDE/Cinnamon/Omarchy integrations belong upstream in GunduLabs/gaze.
+
+  - name: Feature request (upstream-first)
+    url: https://github.com/GunduLabs/gaze/issues/new?template=feature_request.yml
+    about: New desktop integrations, hardware profiles, and general Gaze features should be proposed upstream in GunduLabs/gaze.
+
+  - name: Upstream documentation & troubleshooting
     url: https://gaze.gundulabs.com/guide/troubleshooting
-    about: Daemon won't start, camera not detected, lock screen not triggering, PAM problems. Work through this first, since most reports are already answered here.
+    about: Setup, camera selection, PAM stacks, TPM template encryption, and general Gaze troubleshooting.
 
-  - name: Installation guide
-    url: https://gaze.gundulabs.com/guide/installation
-    about: Per-distro install paths, repository setup, and post-install verification.
-
-  - name: Desktop integration guides
-    url: https://gaze.gundulabs.com/guide/pam
-    about: PAM, GNOME, KDE Plasma, hyprlock, LightDM, and TTY console login setup.
-
-  - name: Configuration reference
-    url: https://gaze.gundulabs.com/guide/configuration
-    about: Every key in /etc/gaze/config.toml, including camera sources, thresholds, and confirmation behavior.
-
-  - name: Security issues
+  - name: Security vulnerability (upstream private report)
     url: https://github.com/GunduLabs/gaze/security/advisories/new
-    about: Do not open a public issue for a vulnerability in authentication, PAM, or template storage. Report it privately here.
+    about: Report vulnerabilities affecting stock Gaze, PAM, or TPM template storage privately to Gundu Labs.

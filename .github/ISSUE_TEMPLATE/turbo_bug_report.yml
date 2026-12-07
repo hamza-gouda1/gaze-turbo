@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Hamza Gouda
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Gaze Turbo fork bug report
+description: Report a bug specific to gaze-turbo (IR strobe liveness, --single-frame-strobe, --usb-wake, install/rollback scripts, or fork benchmarks).
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template **only** for issues specific to `gaze-turbo` (active-IR strobe liveness, `--single-frame-strobe`, `--usb-wake`, `install-local.sh` / `rollback-stock.sh`, or fork benchmarks).
+        If the issue also reproduces after running `./scripts/rollback-stock.sh` on stock `/usr/bin/gazed`, please report it upstream at [GunduLabs/gaze](https://github.com/GunduLabs/gaze/issues/new/choose).
+
+  - type: checkboxes
+    id: fork-preflight
+    attributes:
+      label: Fork preflight
+      options:
+        - label: I confirmed whether this reproduces after `./scripts/rollback-stock.sh` (stock `/usr/bin/gazed`) and only filed here if specific to `gaze-turbo`.
+          required: true
+
+  - type: dropdown
+    id: strobe-mode
+    attributes:
+      label: Gaze Turbo mode
+      options:
+        - Default 2-frame strobe (`GAZE_TURBO_SINGLE_FRAME_STROBE` unset)
+        - Opt-in `--single-frame-strobe` (`GAZE_TURBO_SINGLE_FRAME_STROBE=1`)
+    validations:
+      required: true
+
+  - type: input
+    id: usb-wake
+    attributes:
+      label: USB wake (`--usb-wake VID:PID`) and IR camera model
+      placeholder: "e.g. 3277:0096 (640x360 GREY @ 15 fps), --usb-wake enabled"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: Describe observed behavior, expected behavior, and reproduction steps.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Daemon & benchmark diagnostics
+      description: Paste `systemctl show gazed -p ExecStart -p Environment -p MemoryCurrent -p TasksCurrent`, `gaze test --verbose`, and any relevant `journalctl -u gazed -n 50` output (redact usernames/hostnames).
+    validations:
+      required: true
