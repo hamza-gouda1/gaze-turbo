@@ -19,13 +19,15 @@ UDEV_RULE_FILE="/etc/udev/rules.d/99-gaze-turbo-usb-wake.rules"
 SKIP_BUILD=0
 SINGLE_FRAME_STROBE=0
 USB_WAKE_SPEC=""
+CUSTOM_BINARY=""
 
 usage() {
     cat <<EOF
-Usage: $0 [--skip-build] [--single-frame-strobe] [--usb-wake VID:PID]
+Usage: $0 [--skip-build] [--binary PATH] [--single-frame-strobe] [--usb-wake VID:PID]
 
 Options:
   --skip-build            Install existing target/release/gazed without rebuilding
+  --binary PATH           Install prebuilt gazed binary at PATH (implies --skip-build)
   --single-frame-strobe   Opt in to single-frame unlock when IR strobe + high match confirm (default: off)
   --usb-wake VID:PID      Disable USB autosuspend for camera VID:PID (e.g. 3277:0096) via udev + sysfs
   -h, --help              Show this help text
@@ -35,6 +37,20 @@ EOF
 while [ $# -gt 0 ]; do
     case "$1" in
         --skip-build)
+            SKIP_BUILD=1
+            shift
+            ;;
+        --binary)
+            if [ $# -lt 2 ]; then
+                echo "Missing PATH argument for --binary" >&2
+                exit 1
+            fi
+            CUSTOM_BINARY="$2"
+            SKIP_BUILD=1
+            shift 2
+            ;;
+        --binary=*)
+            CUSTOM_BINARY="${1#*=}"
             SKIP_BUILD=1
             shift
             ;;
@@ -87,13 +103,34 @@ run_root() {
     fi
 }
 
+if [ -n "$CUSTOM_BINARY" ]; then
+    BIN_SRC="$CUSTOM_BINARY"
+elif [ ! -f "$REPO_ROOT/Cargo.toml" ] && [ -x "$REPO_ROOT/gazed" ]; then
+    BIN_SRC="$REPO_ROOT/gazed"
+    SKIP_BUILD=1
+fi
+
 if [ "$SKIP_BUILD" -eq 0 ]; then
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        echo "Do not run cargo build as root; build as $SUDO_USER first or pass --skip-build / --binary PATH." >&2
+        exit 1
+    fi
     echo "Building release gazed binary..."
-    cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" -p gazed
+    cargo build --release --locked --manifest-path "$REPO_ROOT/Cargo.toml" -p gazed
 fi
 
 if [ ! -x "$BIN_SRC" ]; then
-    echo "Release binary not found at $BIN_SRC" >&2
+    echo "Release binary not found or not executable at $BIN_SRC" >&2
+    exit 1
+fi
+
+if ! systemctl cat gazed >/dev/null 2>&1; then
+    echo "Stock gazed.service unit not found. Install upstream GunduLabs/gaze first, then overlay gaze-turbo." >&2
+    exit 1
+fi
+
+if [ ! -e "/usr/lib/gaze/libonnxruntime.so" ]; then
+    echo "Missing /usr/lib/gaze/libonnxruntime.so. Install upstream GunduLabs/gaze first." >&2
     exit 1
 fi
 
@@ -148,7 +185,7 @@ run_root sh -c '
     if [ -n "$tmp_udev" ]; then
         install -D -m 0644 -o root -g root "$tmp_udev" "$udev_file" &&
         udevadm control --reload-rules &&
-        udevadm trigger --subsystem-match=usb --attr-match=idVendor="$usb_vid" --attr-match=idProduct="$usb_pid" || true
+        { udevadm trigger --subsystem-match=usb --attr-match=idVendor="$usb_vid" --attr-match=idProduct="$usb_pid" || true; }
         for dev in /sys/bus/usb/devices/*; do
             [ -f "$dev/idVendor" ] && [ -f "$dev/idProduct" ] && [ -w "$dev/power/control" ] || continue
             vid="$(cat "$dev/idVendor" 2>/dev/null || true)"
@@ -159,10 +196,34 @@ run_root sh -c '
         done
     fi &&
     systemctl daemon-reload &&
-    systemctl restart gazed
+    systemctl restart gazed &&
+    active=0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if systemctl is-active --quiet gazed; then
+            active=1
+            break
+        fi
+        sleep 0.5
+    done
+    if [ "$active" -ne 1 ]; then
+        echo "gazed failed to become active after restart:" >&2
+        systemctl status gazed --no-pager >&2 || true
+        exit 1
+    fi
 ' _ "$BIN_SRC" "$BIN_DEST" "$OVERRIDE_DIR" "$TMP_OVERRIDE" "$OVERRIDE_FILE" "$TMP_UDEV" "$UDEV_RULE_FILE" "$USB_VID" "$USB_PID"
 
-echo "Installed Gaze Turbo daemon to $BIN_DEST and restarted gazed."
-if [ -n "$USB_VID" ]; then
-    echo "Disabled USB autosuspend for $USB_VID:$USB_PID via $UDEV_RULE_FILE."
+strobe_mode="default (2-frame / 1-pair strobe)"
+if [ "$SINGLE_FRAME_STROBE" -eq 1 ]; then
+    strobe_mode="single-frame-strobe (opt-in, >=0.70 match)"
 fi
+
+echo "Installed Gaze Turbo daemon:"
+echo "  Binary:   $BIN_DEST (source: $BIN_SRC)"
+echo "  Mode:     $strobe_mode"
+if [ -n "$USB_VID" ]; then
+    echo "  USB wake: $USB_VID:$USB_PID ($UDEV_RULE_FILE)"
+else
+    echo "  USB wake: unchanged"
+fi
+echo "  Verify:   systemctl show gazed -p ExecStart -p MemoryCurrent -p TasksCurrent && gaze doctor --verbose"
+echo "  Rollback: $SCRIPT_DIR/rollback-stock.sh"

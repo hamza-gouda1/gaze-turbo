@@ -12,15 +12,14 @@ OVERRIDE_DIR="/etc/systemd/system/gazed.service.d"
 OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
 UDEV_RULE_FILE="/etc/udev/rules.d/99-gaze-turbo-usb-wake.rules"
 
-REMOVE_OVERRIDE=0
 for arg in "$@"; do
     case "$arg" in
         --remove-override)
-            REMOVE_OVERRIDE=1
+            # Accepted for backward compatibility; rollback now removes override.conf by default.
             ;;
         -h|--help)
-            echo "Usage: $0 [--remove-override]"
-            echo "Removes /usr/local/bin/gazed and reverts gazed.service to stock /usr/bin/gazed."
+            echo "Usage: $0"
+            echo "Removes /usr/local/bin/gazed, systemd drop-in override, and USB wake udev rule, reverting gazed.service to stock /usr/bin/gazed."
             exit 0
             ;;
         *)
@@ -40,42 +39,28 @@ run_root() {
     fi
 }
 
-TMP_OVERRIDE=""
-cleanup() {
-    if [ -n "$TMP_OVERRIDE" ]; then
-        rm -f "$TMP_OVERRIDE"
+run_root sh -c '
+    rm -f "$1" "$2" &&
+    rmdir "$3" 2>/dev/null || true &&
+    if [ -f "$4" ]; then
+        rm -f "$4" &&
+        udevadm control --reload-rules || true
+    fi &&
+    systemctl daemon-reload &&
+    systemctl restart gazed &&
+    active=0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if systemctl is-active --quiet gazed; then
+            active=1
+            break
+        fi
+        sleep 0.5
+    done
+    if [ "$active" -ne 1 ]; then
+        echo "gazed failed to become active after rollback:" >&2
+        systemctl status gazed --no-pager >&2 || true
+        exit 1
     fi
-}
-trap cleanup EXIT
-
-if [ "$REMOVE_OVERRIDE" -eq 1 ]; then
-    run_root sh -c '
-        rm -f "$1" "$2" &&
-        if [ -f "$3" ]; then
-            rm -f "$3" &&
-            udevadm control --reload-rules || true
-        fi &&
-        systemctl daemon-reload &&
-        systemctl restart gazed
-    ' _ "$BIN_DEST" "$OVERRIDE_FILE" "$UDEV_RULE_FILE"
-else
-    TMP_OVERRIDE="$(mktemp)"
-    cat > "$TMP_OVERRIDE" <<'EOF'
-[Service]
-MemoryHigh=700M
-MemoryMax=1G
-EOF
-    run_root sh -c '
-        rm -f "$1" &&
-        if [ -f "$5" ]; then
-            rm -f "$5" &&
-            udevadm control --reload-rules || true
-        fi &&
-        install -d -m 0755 -o root -g root "$2" &&
-        install -m 0644 -o root -g root "$3" "$4" &&
-        systemctl daemon-reload &&
-        systemctl restart gazed
-    ' _ "$BIN_DEST" "$OVERRIDE_DIR" "$TMP_OVERRIDE" "$OVERRIDE_FILE" "$UDEV_RULE_FILE"
-fi
+' _ "$BIN_DEST" "$OVERRIDE_FILE" "$OVERRIDE_DIR" "$UDEV_RULE_FILE"
 
 echo "Rolled back gazed to stock /usr/bin/gazed."
