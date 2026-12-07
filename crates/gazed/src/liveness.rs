@@ -385,6 +385,14 @@ pub fn single_frame_strobe_enabled() -> bool {
     parse_single_frame_strobe_flag(std::env::var(SINGLE_FRAME_STROBE_ENV).ok().as_deref())
 }
 
+/// Single-frame strobe mode is disabled whenever the IR anti-spoof model is active
+/// or `[security] level` is set to `"high"` or `"maximum"`.
+pub fn single_frame_strobe_allowed(security_level: &str, ir_model: bool) -> bool {
+    !ir_model
+        && !security_level.eq_ignore_ascii_case("high")
+        && !security_level.eq_ignore_ascii_case("maximum")
+}
+
 pub fn strobe_single_frame_passes(
     enabled: bool,
     strobe: &IrStrobeTracker,
@@ -940,5 +948,34 @@ mod tests {
         assert!(strobe_single_frame_passes(true, &tracker, 0.82));
         assert!(!strobe_single_frame_passes(false, &tracker, 0.82));
         assert!(!strobe_single_frame_passes(true, &tracker, 0.65));
+    }
+
+    #[test]
+    fn single_frame_strobe_allowed_blocks_high_maximum_and_ir_model() {
+        assert!(single_frame_strobe_allowed("low", false));
+        assert!(single_frame_strobe_allowed("medium", false));
+        assert!(single_frame_strobe_allowed("custom", false));
+
+        assert!(!single_frame_strobe_allowed("high", false));
+        assert!(!single_frame_strobe_allowed("HIGH", false));
+        assert!(!single_frame_strobe_allowed("maximum", false));
+        assert!(!single_frame_strobe_allowed("medium", true));
+    }
+
+    #[test]
+    fn dim_strobe_frames_below_delta_15_keep_strict_motion_liveness() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        for lit in [7, 11, 14] {
+            tracker.observe(IrFrameKind::StrobeDark, 0);
+            tracker.observe(IrFrameKind::Lit, lit);
+        }
+
+        assert_eq!(tracker.luma_delta(), Some(14));
+        assert!(!tracker.strobe_confirmed());
+        assert_eq!(tracker.required_motion_pairs(), MIN_MOTION_PAIRS);
+        assert_eq!(tracker.motion_ratio_threshold(), None);
+        assert!(!strobe_single_frame_passes(true, &tracker, 0.90));
     }
 }

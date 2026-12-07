@@ -244,6 +244,22 @@ impl IrDarkFrameGate {
         self.threshold.min(Self::STROBE_LIT_MIN_LUMA)
     }
 
+    /// Minimum mean luma worth materializing into a BGR `Mat` on the next sample.
+    /// Uses `min_lit_luma()` once a black strobe gap (`<= STROBE_GAP_MAX_LUMA`) has been
+    /// observed, and stays at `threshold` while frames are steadily dim without strobe gaps
+    /// so non-strobing dim streams preserve zero-allocation dark-frame skipping.
+    pub fn sample_min_lit_luma(&self) -> u8 {
+        if self.strobing
+            || self
+                .previous_luma
+                .is_some_and(|prev| prev <= Self::STROBE_GAP_MAX_LUMA)
+        {
+            self.min_lit_luma()
+        } else {
+            self.threshold
+        }
+    }
+
     pub fn classify(&mut self, frame: &Mat) -> IrFrameKind {
         let luma = frame_mean_luma(frame).unwrap_or(0);
         self.classify_luma(luma)
@@ -821,8 +837,8 @@ mod tests {
 
     #[test]
     fn authentication_uses_relaxed_edge_margin_while_enrollment_stays_strict() {
-        // y1 - pad_y = 95 - 80 = 15px on 480px height (3.1% margin: inside 1.5% verify bound,
-        // inside 5% enrollment bound).
+        // y1 - pad_y = 95 - 80 = 15px on 480px height (3.1% margin: clears 1.5% verify bound,
+        // rejected by 5% enrollment bound).
         let near_top = (250.0, 95.0, 390.0, 350.0);
         assert_eq!(
             geometry_status(near_top, 640.0, 480.0, true, 0.25),
@@ -959,6 +975,45 @@ mod tests {
     fn the_lit_floor_never_rises_above_the_configured_threshold() {
         assert_eq!(IrDarkFrameGate::new(20).min_lit_luma(), 5);
         assert_eq!(IrDarkFrameGate::new(3).min_lit_luma(), 3);
+    }
+
+    #[test]
+    fn sample_min_lit_luma_stays_at_threshold_for_steady_dim_frames() {
+        let mut gate = IrDarkFrameGate::new(20);
+        for _ in 0..7 {
+            assert_eq!(gate.sample_min_lit_luma(), 20);
+            assert_eq!(gate.classify_luma(9), IrFrameKind::StrobeDark);
+        }
+        assert_eq!(gate.sample_min_lit_luma(), 20);
+        assert_eq!(gate.classify_luma(9), IrFrameKind::EmitterDark);
+        assert_eq!(gate.sample_min_lit_luma(), 20);
+    }
+
+    #[test]
+    fn sample_min_lit_luma_drops_immediately_after_black_strobe_gap() {
+        let mut gate = IrDarkFrameGate::new(20);
+        assert_eq!(gate.sample_min_lit_luma(), 20);
+        assert_eq!(gate.classify_luma(0), IrFrameKind::StrobeDark);
+        assert_eq!(gate.sample_min_lit_luma(), 5);
+        assert_eq!(gate.classify_luma(13), IrFrameKind::Lit);
+        assert_eq!(gate.sample_min_lit_luma(), 5);
+
+        let mut lit_first = IrDarkFrameGate::new(20);
+        assert_eq!(lit_first.sample_min_lit_luma(), 20);
+        assert_eq!(lit_first.classify_luma(14), IrFrameKind::StrobeDark);
+        assert_eq!(lit_first.sample_min_lit_luma(), 20);
+        assert_eq!(lit_first.classify_luma(0), IrFrameKind::StrobeDark);
+        assert_eq!(lit_first.sample_min_lit_luma(), 5);
+        assert_eq!(lit_first.classify_luma(13), IrFrameKind::Lit);
+        assert_eq!(lit_first.sample_min_lit_luma(), 5);
+    }
+
+    #[test]
+    fn sample_min_lit_luma_respects_low_configured_threshold() {
+        let mut gate = IrDarkFrameGate::new(3);
+        assert_eq!(gate.sample_min_lit_luma(), 3);
+        assert_eq!(gate.classify_luma(0), IrFrameKind::StrobeDark);
+        assert_eq!(gate.sample_min_lit_luma(), 3);
     }
 
     #[test]

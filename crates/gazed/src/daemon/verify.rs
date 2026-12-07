@@ -1211,7 +1211,21 @@ impl AuthDaemon {
                             .with_orientation(orientation_clone);
                         let mut dark_gate = IrDarkFrameGate::new(config_clone.cameras.dark_luma_threshold);
                         let mut strobe_tracker = crate::liveness::IrStrobeTracker::default();
-                        let single_frame_strobe = crate::liveness::single_frame_strobe_enabled();
+                        let single_frame_strobe_requested =
+                            crate::liveness::single_frame_strobe_enabled();
+                        let single_frame_strobe = single_frame_strobe_requested
+                            && crate::liveness::single_frame_strobe_allowed(
+                                &config_clone.security.level,
+                                ir_model,
+                            );
+                        if single_frame_strobe_requested && !single_frame_strobe {
+                            let message = format!(
+                                "Single-frame IR strobe disabled under security.level='{}' (ir_model={ir_model})",
+                                config_clone.security.level
+                            );
+                            info!("{message}");
+                            let _ = tx.blocking_send(VerifyMsg::Diagnostic(message));
+                        }
                         let mut pending_single_frame_match: Option<(f32, ndarray::Array1<f32>)> =
                             None;
                         let mut logged_lit_luma = false;
@@ -1224,7 +1238,7 @@ impl AuthDaemon {
 
                         while let Some(sample) = cam.next_ir_sample_interruptible(
                             &stop_clone,
-                            dark_gate.min_lit_luma(),
+                            dark_gate.sample_min_lit_luma(),
                         ) {
                             if stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
@@ -1271,13 +1285,17 @@ impl AuthDaemon {
                                             &strobe_tracker,
                                             sim,
                                         ) {
+                                            let delta = strobe_tracker.luma_delta().unwrap_or(0);
                                             tracing::debug!(
                                                 strobe_confirmed =
                                                     strobe_tracker.strobe_confirmed(),
-                                                strobe_delta = ?strobe_tracker.luma_delta(),
+                                                strobe_delta = delta,
                                                 best_sim = sim,
                                                 "Single-frame IR strobe confirmed on following StrobeDark frame"
                                             );
+                                            let _ = tx.blocking_send(VerifyMsg::Diagnostic(format!(
+                                                "IR liveness: mode=single-frame-strobe, strobe_confirmed=true, strobe_delta={delta}, sim={sim:.4}"
+                                            )));
                                             let _ = tx.blocking_send(VerifyMsg::Success(
                                                 Spectrum::Ir,
                                                 embedding,
@@ -1289,6 +1307,7 @@ impl AuthDaemon {
                                     continue;
                                 }
                                 IrFrameKind::EmitterDark => {
+                                    pending_single_frame_match = None;
                                     if !logged_dark_luma {
                                         let message = format!(
                                             "IR stream remains dark after emitter warmup: mean_luma={luma}"
@@ -1362,6 +1381,7 @@ impl AuthDaemon {
                                             return;
                                         }
                                         if closed {
+                                            pending_single_frame_match = None;
                                             attention.observe(false);
                                             if status_sent {
                                                 let _ = tx.blocking_send(VerifyMsg::DuressHeld(Spectrum::Ir, cam.fps()));
@@ -1385,11 +1405,13 @@ impl AuthDaemon {
                                             let _ = tx.blocking_send(VerifyMsg::AttentionBlocked(Spectrum::Ir, blocked));
                                         }
                                         if !passed {
+                                            pending_single_frame_match = None;
                                             continue;
                                         }
                                     }
 
                                     let mut liveness_passed = true;
+                                    let mut liveness_mode = "disabled";
                                     if liveness_enabled {
                                         if let Some(eyes) = eyes_from_kpss(&data.kpss) {
                                             landmark_seq.push(eyes);
@@ -1404,6 +1426,7 @@ impl AuthDaemon {
                                             motion_threshold,
                                         );
                                         if ir_model {
+                                            liveness_mode = "ir-model";
                                             let liveness_face = match crop_ir_liveness_face(&data) {
                                                 Ok(face) => face,
                                                 Err(e) => {
@@ -1436,14 +1459,24 @@ impl AuthDaemon {
                                             );
                                         } else {
                                             let min_pairs = strobe_tracker.required_motion_pairs();
-                                            liveness_passed = crate::liveness::strobe_single_frame_passes(
-                                                single_frame_strobe,
-                                                &strobe_tracker,
-                                                best_sim,
-                                            ) || crate::liveness::motion_confirms_live(
-                                                &motion,
-                                                min_pairs,
-                                            );
+                                            let single_frame_passed =
+                                                crate::liveness::strobe_single_frame_passes(
+                                                    single_frame_strobe,
+                                                    &strobe_tracker,
+                                                    best_sim,
+                                                );
+                                            liveness_mode = if single_frame_passed {
+                                                "single-frame-strobe"
+                                            } else if strobe_tracker.strobe_confirmed() {
+                                                "strobe-1pair"
+                                            } else {
+                                                "motion-2pair"
+                                            };
+                                            liveness_passed = single_frame_passed
+                                                || crate::liveness::motion_confirms_live(
+                                                    &motion,
+                                                    min_pairs,
+                                                );
                                             if !liveness_passed
                                                 && single_frame_strobe
                                                 && !strobe_tracker.strobe_confirmed()
@@ -1468,6 +1501,15 @@ impl AuthDaemon {
                                     }
 
                                     if liveness_passed {
+                                        if liveness_enabled {
+                                            let delta = strobe_tracker
+                                                .luma_delta()
+                                                .map_or_else(|| "none".to_string(), |d| d.to_string());
+                                            let _ = tx.blocking_send(VerifyMsg::Diagnostic(format!(
+                                                "IR liveness: mode={liveness_mode}, strobe_confirmed={}, strobe_delta={delta}, sim={best_sim:.4}",
+                                                strobe_tracker.strobe_confirmed(),
+                                            )));
+                                        }
                                         let _ = tx.blocking_send(VerifyMsg::Success(Spectrum::Ir, data.embedding));
                                         return;
                                     }
