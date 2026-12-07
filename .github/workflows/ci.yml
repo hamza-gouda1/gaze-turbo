@@ -75,7 +75,7 @@ jobs:
           build-deps: "false"
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: cargo-audit
 
@@ -511,6 +511,7 @@ jobs:
                         gnome.enable = true;
                         kde.lockScreen = true;
                         kde.loginScreen = true;
+                        kde.loginScreenHandsFree = '"$p11"';
                       };
                       security.pam.services.login.gaze = {
                         enable = true;
