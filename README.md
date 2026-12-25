@@ -30,12 +30,12 @@ Verified on **2026-12-25** on branch `rebase/upstream-v0.7.0` (based on `GunduLa
 | --- | --- |
 | `cargo fmt --all -- --check` | Pass |
 | `cargo clippy --workspace --all-targets -- -D warnings` (incl. `gaze-gui`) | Pass (0 warnings) |
-| `cargo test --workspace --release` | **1,116 passed, 0 failed, 3 ignored** (`gaze-cli` 174, `gaze-core` 186, `gaze-gui` 31, `gaze-security` 23, `gaze-vision` 199/1 ignored, `gazed` 400/2 ignored, `pam-gaze` 103) |
+| `cargo test --workspace --release` | **1,118 passed, 0 failed, 3 ignored** (`gaze-cli` 174, `gaze-core` 186, `gaze-gui` 31, `gaze-security` 23, `gaze-vision` 199/1 ignored, `gazed` 402/2 ignored, `pam-gaze` 103) |
 | Shell harnesses (`test-install.sh`, `test-keyring-pam.sh`, `test-kwallet-pam.sh`) | Pass (incl. 96 KDE PAM cases) |
 | `scripts/check-pam-link.sh target/release/libpam_gaze.so` | Pass (no ORT/vision/GUI linkage) |
 | `shellcheck -S warning` & `sync-translations.py --check` | Pass |
 | `cargo audit` (445 crates) | Pass (0 advisories) |
-| Stripped `gazed` binary vs stock `/usr/bin/gazed` (`v0.7.0`) | `15,371,816` B vs `15,357,840` B (+13,976 B, +0.09%) |
+| Stripped `gazed` binary vs stock `/usr/bin/gazed` (`v0.7.0`) | `15,368,872` B vs `15,357,840` B (+11,032 B, +0.07%) |
 
 ### Key `v0.7.0` Upstream Changes Affecting `gaze-turbo`
 
@@ -89,7 +89,7 @@ Gaze Turbo (--single-frame-strobe) |██████████████�
 [View full diff over `GunduLabs/gaze v0.7.0` →](https://github.com/GunduLabs/gaze/compare/v0.7.0...hamza-gouda1:gaze-turbo:main)
 
 1. **Active-IR Strobe Liveness (`crates/gazed/src/liveness.rs`, `verify.rs`)**: `IrStrobeTracker` confirms physical emitter modulation (`StrobeDark` vs `Lit` delta `>= 15`), reducing eye-motion liveness to 1 pair (`STROBE_EYE_MOTION_RATIO = 0.012`), plus full-window cumulative drift across 3+ frames and structured `IR liveness:` diagnostics in `gaze test --verbose`.
-2. **Opt-In Single-Frame Strobe Mode (`crates/gazed/src/liveness.rs`, `verify.rs`)**: Enabled via `GAZE_TURBO_SINGLE_FRAME_STROBE=1` (`--single-frame-strobe`), unlocks immediately on confirmed strobe + match `>= 0.70` (including `Lit → StrobeDark` frame order), clears stale pending matches on `EmitterDark`/rotation/non-usable/non-match/duress/attention/`duress.open_confirmed()` paths, and uses a fail-closed allowlist (`"low"`, `"medium"`, `"custom"` with `ir_model = false`).
+2. **Opt-In Single-Frame Strobe Mode (`crates/gazed/src/liveness.rs`, `verify.rs`)**: Enabled via `GAZE_TURBO_SINGLE_FRAME_STROBE=1` (`--single-frame-strobe`), unlocks immediately on confirmed strobe + match `>= 0.70` (including `Lit → StrobeDark` frame order), clears stale pending matches on `EmitterDark`/rotation/non-usable/missing-embedding/non-match/weak-`Lit`-match/duress/attention/`duress.open_confirmed()` paths, and uses a fail-closed allowlist (`"low"`, `"medium"`, `"custom"` with `ir_model = false`).
 3. **Post-`#1142` Zero-Alloc Preservation (`crates/gaze-vision/src/face.rs`, `verify.rs`)**: `IrDarkFrameGate::sample_min_lit_luma()` keeps steady dim non-strobing frames at `threshold` so zero-alloc raw-`GREY`/`NV12` dark-frame skipping stays intact alongside `#1142` dim strobe-lit support.
 4. **Verification Framing & Parallel Preflight (`crates/gaze-vision/src/face.rs`, `verify.rs`)**: Uses a `1.5%` verification edge-clip margin (`VERIFY_EDGE_MARGIN`) while keeping enrollment strict at `5.0%`, and joins `is_lid_closed` + `seat_camera_available` concurrently via `tokio::join!` inside `acquire_camera_lease`.
 5. **Drop-In Ops, USB Wake & Benchmark Harness (`scripts/install-local.sh`, `rollback-stock.sh`, `benchmark-gaze.sh`)**: Installs `/usr/local/bin/gazed` via systemd drop-in (`MALLOC_ARENA_MAX=2`, `MemoryHigh=350M`, `MemoryMax=600M`), adds boot-persistent `uvcvideo` `power/control=on` udev rules, checks `/usr/lib/gaze` and `/usr/lib64/gaze` for ORT, verifies daemon health post-restart, provides clean 1-command rollback, and bundles a reproducible benchmark script.
