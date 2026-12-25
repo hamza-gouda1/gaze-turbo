@@ -7,14 +7,14 @@
 [![CI](https://github.com/hamza-gouda1/gaze-turbo/actions/workflows/ci.yml/badge.svg)](https://github.com/hamza-gouda1/gaze-turbo/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/hamza-gouda1/gaze-turbo?include_prereleases&label=release)](https://github.com/hamza-gouda1/gaze-turbo/releases)
 [![Upstream Base](https://img.shields.io/badge/upstream-GunduLabs%2Fgaze%20v0.7.0-blue.svg)](https://github.com/GunduLabs/gaze/releases/tag/v0.7.0)
-[![Merged Upstream](https://img.shields.io/badge/merged%20upstream-5%20PRs%20(%231099--%231102%2C%20%231119)-brightgreen.svg)](https://github.com/GunduLabs/gaze)
+[![Merged Upstream](https://img.shields.io/badge/merged%20upstream-7%20PRs%20(%231099--%231102%2C%20%231119%2C%20%231317--%231318)-brightgreen.svg)](https://github.com/GunduLabs/gaze)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-**Gaze Turbo** is a performance-engineered fork and drop-in `gazed` overlay for **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** (`v0.7.0`), built for sub-second Linux IR facial authentication and a lean daemon footprint. Five core performance PRs from this fork (`#1099`–`#1102`, `#1119`) are already merged upstream; this branch layers only the remaining active-IR strobe liveness, framing, zero-allocation dark-frame skipping, parallel preflight, and systemd drop-in overlay tooling cleanly on top of `v0.7.0`.
+**Gaze Turbo** is a performance-engineered fork and drop-in `gazed` overlay for **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** (`v0.7.0`), built for sub-second Linux IR facial authentication and a lean daemon footprint. Seven PRs from this fork (`#1099`–`#1102`, `#1119`, `#1317`, `#1318`) are already merged upstream; this branch layers only the remaining active-IR strobe liveness, framing, zero-allocation dark-frame skipping, parallel preflight, and systemd drop-in overlay tooling cleanly on top of `v0.7.0`.
 
 > [!TIP]
 > **Which one should you run?**
-> - **Run stock [GunduLabs/gaze](https://github.com/GunduLabs/gaze)** (`v0.7.0`) if you want full distro packaging (`apt`/`dnf`/`AUR`/`Flatpak`/`Nix`, `systemd`/`dinit`) and strict upstream 2-pair eye-motion liveness. Five major performance optimizations from this fork (`#1099`–`#1102`, `#1119`) are already built into upstream!
+> - **Run stock [GunduLabs/gaze](https://github.com/GunduLabs/gaze)** (`v0.7.0`) if you want full distro packaging (`apt`/`dnf`/`AUR`/`Flatpak`/`Nix`, `systemd`/`dinit`) and strict upstream 2-pair eye-motion liveness. Seven PRs from this fork (`#1099`–`#1102`, `#1119`, `#1317`, `#1318`) are already merged into upstream (`#1317` and `#1318` on `main` post-`v0.7.0`)!
 > - **Overlay `gaze-turbo`** if you use an active-strobe Windows Hello IR camera on systemd and want faster unlock (active-IR strobe liveness, opt-in `--single-frame-strobe`, tighter `1.5%` verification edge margin, boot-persistent `uvcvideo` USB autosuspend wake, and `MALLOC_ARENA_MAX=2` memory bounds) with one-command rollback to `/usr/bin/gazed`.
 
 > [!WARNING]
@@ -74,7 +74,7 @@ Gaze Turbo (--single-frame-strobe) |██████████████�
 
 ## Upstream Track Record & Fork-Only Delta
 
-### Merged Upstream into `GunduLabs/gaze` (5 PRs)
+### Merged Upstream into `GunduLabs/gaze` (7 PRs)
 
 | PR | Optimization | Shipped In |
 | --- | --- | --- |
@@ -83,6 +83,8 @@ Gaze Turbo (--single-frame-strobe) |██████████████�
 | [#1101](https://github.com/GunduLabs/gaze/pull/1101) | Zero-probe `/dev/v4l/by-path` PipeWire resolution & parallel D-Bus checks | `v0.6.0` |
 | [#1102](https://github.com/GunduLabs/gaze/pull/1102) | Direct Linux V4L2 `mmap` `GREY` backend & zero-alloc raw-luma dark gate | `v0.6.0` |
 | [#1119](https://github.com/GunduLabs/gaze/pull/1119) | Event-driven `PrepareForSleep(false)` IR camera wake pre-warm (`prewarm_ir_on_resume` opt-in in `v0.6.2+` / `#1162`) | `v0.6.1` |
+| [#1317](https://github.com/GunduLabs/gaze/pull/1317) | Satisfy `clippy::unnecessary_lazy_evaluations` on Rust `1.101.0` | `main` (post-`v0.7.0`) |
+| [#1318](https://github.com/GunduLabs/gaze/pull/1318) | Preserve zero-alloc dark-frame skipping on steady-dim IR streams | `main` (post-`v0.7.0`) |
 
 ### Remaining Fork-Only Changes Over `v0.7.0`
 
@@ -90,7 +92,7 @@ Gaze Turbo (--single-frame-strobe) |██████████████�
 
 1. **Active-IR Strobe Liveness (`crates/gazed/src/liveness.rs`, `verify.rs`)**: `IrStrobeTracker` confirms physical emitter modulation (`StrobeDark` vs `Lit` delta `>= 15`), reducing eye-motion liveness to 1 pair (`STROBE_EYE_MOTION_RATIO = 0.012`), plus full-window cumulative drift across 3+ frames and structured `IR liveness:` diagnostics in `gaze test --verbose`.
 2. **Opt-In Single-Frame Strobe Mode (`crates/gazed/src/liveness.rs`, `verify.rs`)**: Enabled via `GAZE_TURBO_SINGLE_FRAME_STROBE=1` (`--single-frame-strobe`), unlocks immediately on confirmed strobe + match `>= 0.70` (including `Lit → StrobeDark` frame order), clears stale pending matches on `EmitterDark`/rotation/non-usable/missing-embedding/non-match/weak-`Lit`-match/duress/attention/`duress.open_confirmed()` paths, and uses a fail-closed allowlist (`"low"`, `"medium"`, `"custom"` with `ir_model = false`).
-3. **Post-`#1142` Zero-Alloc Preservation (`crates/gaze-vision/src/face.rs`, `verify.rs`)**: `IrDarkFrameGate::sample_min_lit_luma()` keeps steady dim non-strobing frames at `threshold` so zero-alloc raw-`GREY`/`NV12` dark-frame skipping stays intact alongside `#1142` dim strobe-lit support.
+3. **Post-`#1142` Zero-Alloc Preservation (`crates/gaze-vision/src/face.rs`, `verify.rs`)**: `IrDarkFrameGate::sample_min_lit_luma()` keeps steady dim non-strobing frames at `threshold` so zero-alloc raw-`GREY`/`NV12` dark-frame skipping stays intact alongside `#1142` dim strobe-lit support. *(Now merged upstream on `main` post-`v0.7.0` via `#1318`; still carried on this branch over the `v0.7.0` tag.)*
 4. **Verification Framing & Parallel Preflight (`crates/gaze-vision/src/face.rs`, `verify.rs`)**: Uses a `1.5%` verification edge-clip margin (`VERIFY_EDGE_MARGIN`) while keeping enrollment strict at `5.0%`, and joins `is_lid_closed` + `seat_camera_available` concurrently via `tokio::join!` inside `acquire_camera_lease`.
 5. **Drop-In Ops, USB Wake & Benchmark Harness (`scripts/install-local.sh`, `rollback-stock.sh`, `benchmark-gaze.sh`)**: Installs `/usr/local/bin/gazed` via systemd drop-in (`MALLOC_ARENA_MAX=2`, `MemoryHigh=350M`, `MemoryMax=600M`), adds boot-persistent `uvcvideo` `power/control=on` udev rules, checks `/usr/lib/gaze` and `/usr/lib64/gaze` for ORT, verifies daemon health post-restart, provides clean 1-command rollback, and bundles a reproducible benchmark script.
 
