@@ -416,7 +416,7 @@ fn eye_pair_motion_ratio(a: &[(f32, f32); 5], b: &[(f32, f32); 5]) -> Option<f32
     let dist = |p: (f32, f32), q: (f32, f32)| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
     let motion = (dist(a[0], b[0]) + dist(a[1], b[1])) / 2.0;
     let ipd = (dist(a[0], a[1]) + dist(b[0], b[1])) / 2.0;
-    (ipd > f32::EPSILON).then(|| motion / ipd)
+    (ipd > f32::EPSILON).then_some(motion / ipd)
 }
 
 pub fn eye_motion_is_live(landmarks: &[[(f32, f32); 5]], min_ratio: Option<f32>) -> EyeMotion {
