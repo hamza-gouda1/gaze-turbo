@@ -41,10 +41,10 @@ run_root() {
 
 run_root sh -c '
     rm -f "$1" "$2" &&
-    rmdir "$3" 2>/dev/null || true &&
+    { rmdir "$3" 2>/dev/null || true; } &&
     if [ -f "$4" ]; then
         rm -f "$4" &&
-        udevadm control --reload-rules || true
+        { udevadm control --reload-rules || true; }
     fi &&
     systemctl daemon-reload &&
     systemctl restart gazed &&

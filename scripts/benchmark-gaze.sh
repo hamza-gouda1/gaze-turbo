@@ -32,28 +32,19 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --label)
-            LABEL="$2"
-            shift 2
-            ;;
-        --runs)
-            RUNS="$2"
-            shift 2
-            ;;
-        --delay)
-            DELAY="$2"
-            shift 2
-            ;;
-        --pam-runs)
-            PAM_RUNS="$2"
-            shift 2
-            ;;
-        --usb-id)
-            USB_ID="$2"
-            shift 2
-            ;;
-        --json-out)
-            JSON_OUT="$2"
+        --label|--runs|--delay|--pam-runs|--usb-id|--json-out)
+            if [ $# -lt 2 ]; then
+                echo "Missing value for $1" >&2
+                exit 1
+            fi
+            case "$1" in
+                --label) LABEL="$2" ;;
+                --runs) RUNS="$2" ;;
+                --delay) DELAY="$2" ;;
+                --pam-runs) PAM_RUNS="$2" ;;
+                --usb-id) USB_ID="$2" ;;
+                --json-out) JSON_OUT="$2" ;;
+            esac
             shift 2
             ;;
         -h|--help)
