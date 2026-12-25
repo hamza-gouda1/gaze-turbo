@@ -46,10 +46,23 @@ Verified on **2026-12-25** on branch `rebase/upstream-v0.7.0` (based on `GunduLa
 
 ---
 
+### Live On-Hardware `v0.7.0` Benchmark (FX608JHR, 2026-12-26)
+
+Measured **2026-12-26** on **ASUS TUF Gaming F16 FX608JHR** (`i7-14650HX`, `640×360 GREY @ 15.0 fps` IR camera `3277:0096`, `USB power/control = on`, `XDG_CACHE_HOME=/var/cache/gaze`, `MALLOC_ARENA_MAX=2`, `GAZE_TURBO_SINGLE_FRAME_STROBE=1`, binary `/usr/local/bin/gazed` `sha256:4e5c396b6ea6`, rebased on `GunduLabs/gaze v0.7.0`):
+
+| Metric | Gaze Turbo `v0.7.0` (`--single-frame-strobe`) |
+| --- | --- |
+| **Warm CLI (`N=10`)** | **10/10 pass** · `min` `323 ms` · **`p50` `324.0 ms`** · `p95`/`max` `1618 ms` · `mean` `487.7 ms` |
+| **Cgroup Memory (`current` / `peak`)** | **`74.0 MB` / `74.1 MB`** *(vs `141.9 MB` / `142.1 MB` on the pre-upgrade `v0.6.1` single-frame run)* |
+| **Daemon Memory (`RSS` / `VSZ` / `Swap`)** | `102.5 MiB` / **`269.7 MiB`** / `0 B` (`10` threads) |
+| **Liveness Diagnostic Sample** | `mode=single-frame-strobe, strobe_confirmed=true, strobe_delta=70, sim=0.8151` |
+
+---
+
 ## Verified Post-`v0.6.1` Benchmarks (Historical Reference)
 
 > [!NOTE]
-> The live hardware latency and RSS/VSZ numbers below were measured on **2026-12-07** on **`GunduLabs/gaze v0.6.1`** (`e075276`). Live on-hardware A/B benchmarks comparing stock `v0.7.0` vs the rebased `v0.7.0` `gaze-turbo` overlay via [`scripts/benchmark-gaze.sh`](scripts/benchmark-gaze.sh) have not yet been run on this branch and will be recorded after local overlay installation.
+> The 3-way stock vs default vs single-frame PAM comparison below was measured on **2026-12-07** on **`GunduLabs/gaze v0.6.1`** (`e075276`) and is retained as historical reference until a full 3-way A/B PAM run is repeated on `v0.7.0`.
 
 Measured **2026-12-07** on **ASUS TUF Gaming F16 FX608JHR** (`i7-14650HX`, `640×360 GREY @ 15.0 fps` IR camera `3277:0096`, `liveness.enabled = true`, `ir_model = false`, `security.level = "medium"`, `encrypt_templates = true`, `unlock_gnome_keyring = true`, `USB power/control = on` across all 3 runs):
 
