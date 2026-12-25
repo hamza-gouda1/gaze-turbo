@@ -104,6 +104,40 @@ pub(super) fn falls_back_to_next_system(
     has_fallback && !face_seen && matches!(give_up, None | Some(VerifyGiveUp::NoFace))
 }
 
+fn usable_frame_for_match<T>(
+    status: CaptureStatus,
+    embed_opt: Option<T>,
+    pending_single_frame_match: &mut Option<(f32, ndarray::Array1<f32>)>,
+) -> Option<T> {
+    match (status, embed_opt) {
+        (CaptureStatus::Usable, Some(data)) => Some(data),
+        _ => {
+            *pending_single_frame_match = None;
+            None
+        }
+    }
+}
+
+fn update_pending_single_frame_match(
+    pending: &mut Option<(f32, ndarray::Array1<f32>)>,
+    single_frame_strobe: bool,
+    strobe_tracker: &crate::liveness::IrStrobeTracker,
+    liveness_passed: bool,
+    best_sim: f32,
+    embedding: &ndarray::Array1<f32>,
+) {
+    if !liveness_passed
+        && single_frame_strobe
+        && !strobe_tracker.strobe_confirmed()
+        && best_sim.is_finite()
+        && best_sim >= crate::liveness::SINGLE_FRAME_STROBE_MIN_SIM
+    {
+        *pending = Some((best_sim, embedding.clone()));
+    } else {
+        *pending = None;
+    }
+}
+
 struct VerifySystem {
     cameras: gaze_core::config::CameraConfig,
     sources: gaze_vision::camera::ConfiguredCameraSources,
@@ -1415,9 +1449,11 @@ impl AuthDaemon {
                             let latest_embed = embed_opt.as_ref().map(|d| d.embedding.clone());
                             let status_sent = tx.try_send(VerifyMsg::Status(Spectrum::Ir, status, latest_embed, cam.fps())).is_ok();
 
-                            if status != CaptureStatus::Usable {
-                                pending_single_frame_match = None;
-                            } else if let Some(data) = embed_opt {
+                            if let Some(data) = usable_frame_for_match(
+                                status,
+                                embed_opt,
+                                &mut pending_single_frame_match,
+                            ) {
                                 let threshold = ir_threshold;
                                 let db = db_arc.blocking_lock();
                                 let scores = match db.match_faces(&username_clone, &data.embedding, threshold, Spectrum::Ir) {
@@ -1554,16 +1590,14 @@ impl AuthDaemon {
                                                     &motion,
                                                     min_pairs,
                                                 );
-                                            if !liveness_passed
-                                                && single_frame_strobe
-                                                && !strobe_tracker.strobe_confirmed()
-                                                && best_sim.is_finite()
-                                                && best_sim
-                                                    >= crate::liveness::SINGLE_FRAME_STROBE_MIN_SIM
-                                            {
-                                                pending_single_frame_match =
-                                                    Some((best_sim, data.embedding.clone()));
-                                            }
+                                            update_pending_single_frame_match(
+                                                &mut pending_single_frame_match,
+                                                single_frame_strobe,
+                                                &strobe_tracker,
+                                                liveness_passed,
+                                                best_sim,
+                                                &data.embedding,
+                                            );
                                         }
 
                                         debug!(
@@ -2743,5 +2777,66 @@ mod tests {
             true,
             true
         ));
+    }
+
+    #[test]
+    fn usable_frame_without_embedding_clears_pending_single_frame_match() {
+        let mut pending = Some((0.82, ndarray::Array1::from_vec(vec![1.0, 0.0])));
+        assert!(usable_frame_for_match(CaptureStatus::Usable, None::<()>, &mut pending).is_none());
+        assert!(pending.is_none());
+
+        pending = Some((0.82, ndarray::Array1::from_vec(vec![1.0, 0.0])));
+        assert!(usable_frame_for_match(CaptureStatus::NoFace, Some(()), &mut pending).is_none());
+        assert!(pending.is_none());
+
+        pending = Some((0.82, ndarray::Array1::from_vec(vec![1.0, 0.0])));
+        assert_eq!(
+            usable_frame_for_match(CaptureStatus::Usable, Some(()), &mut pending),
+            Some(())
+        );
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn sub_threshold_lit_match_clears_prior_pending_single_frame_match() {
+        use gaze_vision::face::IrFrameKind;
+
+        let embed_hi = ndarray::Array1::from_vec(vec![1.0, 0.0]);
+        let embed_lo = ndarray::Array1::from_vec(vec![0.0, 1.0]);
+        let mut unconfirmed = crate::liveness::IrStrobeTracker::default();
+        unconfirmed.observe(IrFrameKind::Lit, 72);
+        assert!(!unconfirmed.strobe_confirmed());
+
+        let mut pending = None;
+        update_pending_single_frame_match(&mut pending, true, &unconfirmed, false, 0.82, &embed_hi);
+        assert!(pending.is_some());
+
+        // Weak match above ir_threshold but below SINGLE_FRAME_STROBE_MIN_SIM (0.70) clears pending.
+        update_pending_single_frame_match(&mut pending, true, &unconfirmed, false, 0.62, &embed_lo);
+        assert!(pending.is_none());
+
+        // Non-finite, passed liveness, disabled mode, and confirmed strobe all clear pending.
+        for (enabled, passed, sim, confirmed) in [
+            (true, false, f32::NAN, false),
+            (true, true, 0.85, false),
+            (false, false, 0.85, false),
+            (true, false, 0.85, true),
+        ] {
+            pending = Some((0.82, embed_hi.clone()));
+            let mut tracker = crate::liveness::IrStrobeTracker::default();
+            tracker.observe(IrFrameKind::Lit, 72);
+            if confirmed {
+                tracker.observe(IrFrameKind::StrobeDark, 0);
+            }
+            update_pending_single_frame_match(
+                &mut pending,
+                enabled,
+                &tracker,
+                passed,
+                sim,
+                &embed_hi,
+            );
+            assert!(pending.is_none());
+        }
     }
 }
