@@ -1,333 +1,141 @@
 <!-- SPDX-FileCopyrightText: 2026 Gundu Labs -->
+<!-- SPDX-FileCopyrightText: 2026 Hamza Gouda -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-<div align="center">
+# Gaze Turbo — Low-Latency Fork of Gaze
 
-<img src="packaging/gui/com.gundulabs.Gaze.svg" alt="Gaze icon" width="120" />
-
-# Gaze
-
-**Facial authentication for Linux**
-
-[![CI](https://github.com/gundulabs/gaze/actions/workflows/ci.yml/badge.svg)](https://github.com/gundulabs/gaze/actions/workflows/ci.yml)
+[![CI](https://github.com/hamza-gouda1/gaze-turbo/actions/workflows/ci.yml/badge.svg)](https://github.com/hamza-gouda1/gaze-turbo/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hamza-gouda1/gaze-turbo?include_prereleases&label=release)](https://github.com/hamza-gouda1/gaze-turbo/releases)
+[![Upstream Base](https://img.shields.io/badge/upstream-GunduLabs%2Fgaze%20v0.7.0-blue.svg)](https://github.com/GunduLabs/gaze/releases/tag/v0.7.0)
+[![Merged Upstream](https://img.shields.io/badge/merged%20upstream-5%20PRs%20(%231099--%231102%2C%20%231119)-brightgreen.svg)](https://github.com/GunduLabs/gaze)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-[Documentation](https://gaze.gundulabs.com) · [Install](https://gaze.gundulabs.com/guide/installation) · [Development](https://gaze.gundulabs.com/guide/development)
+**Gaze Turbo** is a performance-engineered fork and drop-in `gazed` overlay for **[GunduLabs/gaze](https://github.com/GunduLabs/gaze)** (`v0.7.0`), built for sub-second Linux IR facial authentication and a lean daemon footprint. Five core performance PRs from this fork (`#1099`–`#1102`, `#1119`) are already merged upstream; this branch layers only the remaining active-IR strobe liveness, framing, zero-allocation dark-frame skipping, parallel preflight, and systemd drop-in overlay tooling cleanly on top of `v0.7.0`.
 
-</div>
+> [!TIP]
+> **Which one should you run?**
+> - **Run stock [GunduLabs/gaze](https://github.com/GunduLabs/gaze)** (`v0.7.0`) if you want full distro packaging (`apt`/`dnf`/`AUR`/`Flatpak`/`Nix`, `systemd`/`dinit`) and strict upstream 2-pair eye-motion liveness. Five major performance optimizations from this fork (`#1099`–`#1102`, `#1119`) are already built into upstream!
+> - **Overlay `gaze-turbo`** if you use an active-strobe Windows Hello IR camera on systemd and want faster unlock (active-IR strobe liveness, opt-in `--single-frame-strobe`, tighter `1.5%` verification edge margin, boot-persistent `uvcvideo` USB autosuspend wake, and `MALLOC_ARENA_MAX=2` memory bounds) with one-command rollback to `/usr/bin/gazed`.
+
+> [!WARNING]
+> **Liveness trade-off**: Without `[liveness] ir_model = true`, upstream requires 2 eye-landmark pairs with motion ratio `>= 0.02`. Once physical IR strobe modulation is confirmed (`luma_delta >= 15`), `gaze-turbo`'s default mode lowers this to **1 pair** and ratio **`0.012`** (and counts full-window drift across 3+ frames). Dim strobe frames whose delta stays below `15` (from upstream `#1142`) retain upstream's strict 2-pair / `0.02` check. Opt-in `--single-frame-strobe` skips eye motion after confirmed strobe (`>= 15` delta) + match `>= 0.70`, fails closed unless `ir_model = false` and `[security] level` is `"low"`, `"medium"`, or `"custom"`, and clears pending matches across upstream `v0.7.0`'s duress open-eye confirmation gate (`#1276`). See [Security & Compatibility](#security--compatibility).
 
 ---
 
-> [!NOTE]
-> Gaze includes local liveness anti-spoofing checks and supports infrared (IR) cameras. In high-security environments, we recommend keeping your usual system authentication enabled as a fallback.
+## `v0.7.0` Port Verification (Offline Checks)
 
-Facial authentication for Linux with on-device face recognition, PAM integration, and tools for login, lock screen, sudo, and desktop management.
+Verified on **2026-12-25** on branch `rebase/upstream-v0.7.0` (based on `GunduLabs/gaze v0.7.0`, commit `4e03029`):
 
-## Install
-
-```bash
-curl -fsSL https://gaze.gundulabs.com/install.sh | sh
-```
-
-The installer sets up the Gaze daemon, CLI, and GUI. On openSUSE Tumbleweed (x86_64), it uses the native `zypper` package manager and Gaze's Tumbleweed-specific RPM repository.
-
-It chooses desktop integration based on your session: GNOME gets the GNOME Shell extension, Cinnamon gets `gaze-cinnamon-extension`, KDE Plasma gets `gaze-kde`, Quickshell Omarchy gets `gaze-omarchy`, and Hyprland with hyprlock gets `gaze-hyprlock`. On other desktops, the installer skips desktop-specific packages rather than pulling in GNOME Shell.
-
-Follow the installer's final status. If a reboot is requested, reboot before running `gaze setup`. Manual desktop activation is covered in the [installation guide](https://gaze.gundulabs.com/guide/installation).
-
-<details>
-<summary>Manual install (Debian/Ubuntu, Fedora/openSUSE RPM systems, Arch/Manjaro/CachyOS)</summary>
-
-**Debian / Ubuntu**
-
-Each apt suite carries only the builds for that release: `noble` (Ubuntu 24.04), `questing` (Ubuntu 25.10), `resolute` (Ubuntu 26.04), `stonking` (Ubuntu 26.10), `trixie` (Debian 13), `forky` (Debian 14, testing).
-
-```bash
-sudo mkdir -p --mode=0755 /usr/share/keyrings
-curl -fsSL https://packages.gundulabs.com/keys/gundulabs-repo.gpg \
-  | sudo tee /usr/share/keyrings/gundulabs-archive-keyring.gpg >/dev/null
-suite="$(. /etc/os-release && echo "${VERSION_CODENAME:-$UBUNTU_CODENAME}")"
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gundulabs-archive-keyring.gpg] https://packages.gundulabs.com/deb $suite main" \
-  | sudo tee /etc/apt/sources.list.d/gundulabs.list >/dev/null
-sudo apt update
-sudo apt install gaze gaze-gui
-```
-
-**Fedora and compatible DNF systems**
-
-```bash
-sudo rpm --import https://packages.gundulabs.com/keys/gundulabs-repo.asc
-sudo tee /etc/yum.repos.d/gundulabs.repo >/dev/null <<'EOF'
-[gundulabs]
-name=Gundu Labs
-baseurl=https://packages.gundulabs.com/rpm/fedora/$releasever/$basearch
-enabled=1
-gpgcheck=1
-repo_gpgcheck=1
-gpgkey=https://packages.gundulabs.com/keys/gundulabs-repo.asc
-EOF
-sudo dnf makecache
-sudo dnf install gaze gaze-gui
-```
-
-**Fedora OSTree (Silverblue / Bazzite / Kinoite)**
-
-```bash
-sudo tee /etc/yum.repos.d/gundulabs.repo >/dev/null <<'EOF'
-[gundulabs]
-name=Gundu Labs
-baseurl=https://packages.gundulabs.com/rpm/fedora/$releasever/$basearch
-enabled=1
-gpgcheck=1
-repo_gpgcheck=1
-gpgkey=https://packages.gundulabs.com/keys/gundulabs-repo.asc
-EOF
-sudo rpm-ostree install gaze gaze-gui
-```
-
-**Fedora via Copr** (alternative to the repository above; do not enable both)
-
-```bash
-sudo dnf install dnf-plugins-core
-sudo dnf copr enable gundulabs/gaze
-sudo dnf install gaze gaze-gui
-```
-
-Manual Fedora package installs do not select Gaze's authselect profile. Check
-the active profile first with `sudo authselect current`, then follow the
-[Fedora PAM instructions](https://gaze.gundulabs.com/guide/pam#fedora-and-compatible-rpm-systems).
-Selecting Gaze with `--force` replaces the active profile and feature
-selection, so preserve features you rely on and do not switch from `sssd` or a
-custom authentication profile blindly. On OSTree systems, reboot after
-`rpm-ostree install` before configuring PAM.
-
-**openSUSE Tumbleweed (x86_64)**
-
-```bash
-sudo rpm --import https://packages.gundulabs.com/keys/gundulabs-repo.asc
-sudo tee /etc/zypp/repos.d/gundulabs.repo >/dev/null <<'EOF'
-[gundulabs]
-name=Gundu Labs
-baseurl=https://packages.gundulabs.com/rpm/opensuse/tumbleweed/$basearch
-enabled=1
-autorefresh=1
-type=rpm-md
-gpgcheck=1
-gpgkey=https://packages.gundulabs.com/keys/gundulabs-repo.asc
-EOF
-sudo zypper refresh
-sudo zypper install gaze gaze-gui
-```
-
-**Arch / Manjaro / CachyOS**
-
-```bash
-# Requires an AUR helper such as yay or paru. yay shown here.
-yay -S --needed gaze-bin gaze-gui-bin
-```
-
-**Flatpak (GUI only; also install one of the system packages above for the `gazed` daemon)**
-
-```bash
-flatpak install --from https://packages.gundulabs.com/flatpak/com.gundulabs.Gaze.flatpakref
-```
-
-On openSUSE Tumbleweed, the RPM post-install script enables Gaze in the shared PAM stack. If needed, reapply that setting with `sudo pam-config --add --gaze && sudo pam-config --update`.
-
-For GNOME lock screen face unlock after a manual package install, also install `gaze-gnome-extension` (`gaze-gnome-extension-bin` on Arch) and reboot. Then run `gnome-extensions enable gaze@gundulabs.com` and `gsettings set org.gnome.shell.extensions.gaze enable-face-authentication true` from your GNOME session. On Cinnamon, install `gaze-cinnamon-extension` and enable it from **System Settings → Extensions**; see the [Cinnamon guide](https://gaze.gundulabs.com/guide/cinnamon). On KDE Plasma, install `gaze-kde` (`gaze-kde-bin` on Arch) to enable hands-free lock screen face unlock and add a Gaze page to System Settings; see the [KDE guide](https://gaze.gundulabs.com/guide/kde).
-
-</details>
-
-<details>
-<summary>Nix / NixOS (flake)</summary>
-
-The repo is a Nix flake with packages (`gaze`, `gaze-gui`, `gaze-gnome-extension`, `gaze-cinnamon-extension`) and a NixOS module that configures the daemon, D-Bus/polkit, and PAM declaratively:
-
-```nix
-# flake.nix inputs
-inputs.gaze.url = "github:GunduLabs/gaze/v0.7.0";
-
-# NixOS configuration
-imports = [ inputs.gaze.nixosModules.default ];
-services.gaze = {
-  enable = true;
-  gui.enable = true;
-};
-```
-
-See the [Nix & NixOS guide](https://gaze.gundulabs.com/guide/nixos) for module options, the binary cache, GNOME lock screen setup, hyprlock, and home-manager usage.
-
-</details>
-
-Reboot when requested by the installer, after staging OSTree packages, or to activate a newly installed GNOME extension.
-
-## Quick start
-
-```bash
-gaze setup  # check camera, enroll, test, and check desktop integration
-```
-
-Or open `gaze-gui` and follow the setup checklist. Defaults are ready to use; open `gaze config` only when you want to change a setting.
-
-## How it works
-
-Gaze's daemon (`gazed`) communicates over DBus. When PAM, the GNOME lock screen extension, or the CLI requests authentication, the daemon captures a frame from your webcam, detects and aligns your face, then uses an ONNX model to create an embedding and compare it with your enrolled profiles.
-
-Everything stays on your machine: Gaze processes faces locally and stores embeddings on disk. It does not transmit face data anywhere.
-
-```mermaid
-flowchart LR
-  camera[Camera] --> detect["Detection<br>SCRFD"] --> align[Alignment] --> embed["Embedding<br>ArcFace"] --> match[Match] --> live["Liveness<br>MiniFASNet-V2"]
-```
-
-## Components
-
-| Component | Description |
-|-----------|-------------|
-| `gazed` | System daemon exposing `com.gundulabs.Gaze` on DBus |
-| `gaze` | CLI for enrollment and authentication (crate: `gaze-cli`) |
-| `gaze-gui` | GTK4/Adwaita GUI for Gaze |
-| `pam-gaze` | PAM module for login/lock screen integration. Asks `gazed` over DBus; links no camera or inference code |
-| `gaze-security` | TPM sealing and the privileged credential store behind template encryption and keyring unlock |
-| `gaze-gnome-extension` | GNOME Shell lock screen and GDM integration for Gaze |
-| `gaze-cinnamon-extension` | Cinnamon lock screen and polkit integration for Gaze |
-| `gaze-kde` | KDE Plasma lock screen and System Settings integration for Gaze |
-| `gaze-omarchy` | Omarchy Quickshell lock screen integration for Gaze |
-| `gaze-hyprlock` | Hyprlock PAM integration for Gaze |
-
-## Configuration
-
-```toml
-# /etc/gaze/config.toml
-[inference]
-execution_provider = "cpu" # cpu | auto | openvino | vitis
-device = "cpu"             # auto/vitis: npu; openvino: cpu | gpu | npu
-
-[security]
-level = "medium"    # low | medium | high | maximum | custom
-
-[cameras]
-rgb = "primary"
-dark_luma_threshold = 20
-
-[auth]
-abort_if_ssh = true
-abort_if_lid_closed = true
-
-[enrollment]
-max_templates = 2
-min_face_size_ratio = 0.25
-
-[liveness]
-enabled = true
-threshold = 0.8
-
-[storage]
-encrypt_templates = true    # requires a usable TPM 2.0
-unlock_kwallet = false # optional TPM-backed KDE wallet unlock
-unlock_gnome_keyring = false # unlock the GNOME keyring after a GDM or greetd face login
-```
-
-Standard builds support Intel OpenVINO and AMD Ryzen AI NPU runtimes, but use
-the CPU by default. To enable acceleration, install the vendor drivers and
-runtime, register it under `/usr/lib/gaze/runtimes`, and set `auto/npu`. Then
-restart `gazed` and run `gaze doctor --benchmark`.
-See the [hardware acceleration guide](https://gaze.gundulabs.com/guide/acceleration) for supported hardware,
-SDK installation, CPU fallback, and precision validation.
-
-See the [configuration guide](https://gaze.gundulabs.com/guide/configuration) for all options.
-
-## CLI usage
-
-```
-gaze add-face <name>         Enroll a new face
-gaze refine-face <name>      Add samples to an existing enrollment
-gaze setup                   Guided first-run setup
-gaze test                    Test face recognition
-gaze test --verbose          Include detailed metrics
-gaze test --silent           Test silently (exit code only)
-gaze list-faces              List enrolled faces
-gaze rename-face <old> <new> Rename a face
-gaze remove-face <name>      Remove a face
-gaze clear-user              Remove all face data for current user
-gaze config                  Settings menu with review and save
-gaze config --show           Print current config and exit
-gaze keyring                 Enroll optional TPM-backed GNOME Keyring unlock
-gaze keyring --forget        Remove the stored GNOME Keyring credential
-gaze keyring --kwallet       Enroll optional TPM-backed KDE KWallet unlock
-gaze doctor                  Show actionable setup problems
-gaze doctor --verbose        Show every diagnostic check
-gaze doctor --benchmark      Also measure detector/recognizer/liveness inference speed
-gaze uninstall               Completely remove Gaze (packages, PAM, config, models, data)
-gaze uninstall -y            Skip confirmation prompt
-```
-
-Enrollment starts with a straight-on reference. Gaze then asks you to make small
-up, down, left, and right movements relative to that pose.
-
-## Building from source
-
-**Dependencies:** Rust 1.92+, [`just` 1.51+](https://github.com/casey/just), [`nfpm`](https://nfpm.goreleaser.com)
-
-```bash
-# Ubuntu/Debian
-sudo apt install build-essential pkg-config clang libclang-dev \
-  libopencv-dev libv4l-dev libpam0g-dev libtss2-dev libssl-dev \
-  libgtk-4-dev libadwaita-1-dev \
-  libcairo2-dev libglib2.0-dev libgdk-pixbuf-2.0-dev libpango1.0-dev libgraphene-1.0-dev \
-  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire \
-  gettext
-```
-
-For `just package`, install the additional KDE build dependencies listed in the
-[development guide](https://gaze.gundulabs.com/guide/development#additional-dependencies-for-package-builds).
-Ubuntu 24.04 uses `GAZE_KCM=legacy` for `deb` packages.
-
-```bash
-# Build
-just build-rust
-
-# The same build includes Intel and AMD NPU provider adapters
-# Vendor drivers and runtimes are installed separately; see the hardware acceleration guide
-
-# Package
-just package <deb | rpm | archlinux>
-```
-
-See the [development guide](https://gaze.gundulabs.com/guide/development) for more.
-
-## Repository layout
-
-| Directory | Contents |
+| Check | Result |
 | --- | --- |
-| `crates/` | Rust daemon, CLI, GUI, shared libraries, and PAM modules |
-| `integrations/` | GNOME Shell, Cinnamon, KDE, and Omarchy source |
-| `packaging/` | Package definitions, lifecycle hooks, and installed system configuration |
-| `scripts/` | Development helpers and integration test harnesses |
-| `docs/` | User and contributor documentation |
+| `cargo fmt --all -- --check` | Pass |
+| `cargo clippy --workspace --all-targets -- -D warnings` (incl. `gaze-gui`) | Pass (0 warnings) |
+| `cargo test --workspace --release` | **1,116 passed, 0 failed, 3 ignored** (`gaze-cli` 174, `gaze-core` 186, `gaze-gui` 31, `gaze-security` 23, `gaze-vision` 199/1 ignored, `gazed` 400/2 ignored, `pam-gaze` 103) |
+| Shell harnesses (`test-install.sh`, `test-keyring-pam.sh`, `test-kwallet-pam.sh`) | Pass (incl. 96 KDE PAM cases) |
+| `scripts/check-pam-link.sh target/release/libpam_gaze.so` | Pass (no ORT/vision/GUI linkage) |
+| `shellcheck -S warning` & `sync-translations.py --check` | Pass |
+| `cargo audit` (445 crates) | Pass (0 advisories) |
+| Stripped `gazed` binary vs stock `/usr/bin/gazed` (`v0.7.0`) | `15,371,816` B vs `15,357,840` B (+13,976 B, +0.09%) |
 
-The root `Cargo.toml`, `Justfile`, and `flake.nix` coordinate the workspace.
+### Key `v0.7.0` Upstream Changes Affecting `gaze-turbo`
 
-## License
+- **Wake IR pre-warm is now opt-in (`#1162`)**: Upstream `v0.6.2`/`v0.7.0` keeps PR `#1119`'s 4.0 s `WARM_IR_TTL` pre-warm machinery, but defaults `[auth] prewarm_ir_on_resume = false` (file-only key in `/etc/gaze/config.toml`, ignored while `resume_grace_ms > 0`). Set `prewarm_ir_on_resume = true` in `/etc/gaze/config.toml` if you want pre-warmed resume unlocks.
+- **Direct V4L2 `NV12` IR capture (`#1255`)**: Upstream extends direct V4L2 `mmap` IR capture from `GREY` to `NV12`; `IrDarkFrameGate::sample_min_lit_luma()` preserves zero-alloc dark-frame skipping on both formats.
+- **Duress open-eye confirmation (`#1276`)**: When `duress.enabled = true`, upstream requires 3 consecutive open-eye matched frames before unlocking. `gaze-turbo` clears any `pending_single_frame_match` on that gate so a single matched frame can never bypass it.
+- **RPM ORT path & systemd-only overlay**: `scripts/install-local.sh` now checks `/usr/lib/gaze/libonnxruntime.so`, `/usr/lib64/gaze/libonnxruntime.so`, and `$GAZE_CPU_ORT_PATH`, falls back to `OPENCV_PKGCONFIG_NAME=opencv5` when building from source on OpenCV 5 hosts, and reports cleanly if `systemctl` is unavailable (upstream `v0.7.0` also added `dinit`).
 
-Gaze is free software licensed under the [GNU General Public License, version 3 or later](LICENSE) (`GPL-3.0-or-later`).
+---
 
+## Verified Post-`v0.6.1` Benchmarks (Historical Reference)
+
+> [!NOTE]
+> The live hardware latency and RSS/VSZ numbers below were measured on **2026-12-07** on **`GunduLabs/gaze v0.6.1`** (`e075276`). Live on-hardware A/B benchmarks comparing stock `v0.7.0` vs the rebased `v0.7.0` `gaze-turbo` overlay via [`scripts/benchmark-gaze.sh`](scripts/benchmark-gaze.sh) have not yet been run on this branch and will be recorded after local overlay installation.
+
+Measured **2026-12-07** on **ASUS TUF Gaming F16 FX608JHR** (`i7-14650HX`, `640×360 GREY @ 15.0 fps` IR camera `3277:0096`, `liveness.enabled = true`, `ir_model = false`, `security.level = "medium"`, `encrypt_templates = true`, `unlock_gnome_keyring = true`, `USB power/control = on` across all 3 runs):
+
+| Metric | Stock `GunduLabs/gaze v0.6.1` | Gaze Turbo (Default 2-Frame Strobe) | Gaze Turbo (`--single-frame-strobe`) |
+| --- | --- | --- | --- |
+| **Warm CLI (`gaze test --verbose`, `N=10`)** | 10/10 pass · `p50` **539.0 ms** (`534–1079 ms`, `p95` 1079 ms, mean 621.3 ms) | 10/10 pass · `p50` **408.5 ms** (`399–673 ms`, `p95` 673 ms, mean 482.9 ms) | 10/10 pass · `p50` **323.0 ms** (`321–1616 ms`, `321–323 ms` on 9/10 runs, mean 451.7 ms) |
+| **Real PAM (`sudo -k && sudo true`, `N=3`)** | 3/3 pass · `p50` **537.3 ms** (`531.8–538.2 ms`) | 3/3 pass · `p50` **415.5 ms** (`396.8–422.1 ms`) | 3/3 pass · `p50` **325.0 ms** (`323.3–536.8 ms`; `323.3–325.0 ms` warm) |
+| **Daemon Virtual Memory (`VSZ`)** | `839.4 MiB` | **`263.3 MiB`** *(-69%)* | **`279.4 MiB`** *(-67%)* |
+| **Cgroup Memory (`current` / `peak`)** | `103.8 MB` / `107.8 MB` | **`70.8 MB` / `73.7 MB`** *(-32% peak)* | **`85.7 MB` / `87.1 MB`** *(-19% peak)* |
+| **RSS / Threads (`NLWP`) / Swap** | `102.6 MiB` / `9` / `0 B` | `102.1 MiB` / `9` / `0 B` | `100.7 MiB` / `9` / `0 B` |
+| **Liveness Diagnostic Sample** | Upstream 2-pair `0.02` | `mode=strobe-1pair, strobe_delta=133` | `mode=single-frame-strobe, strobe_delta=127` |
+
+```text
+Median Real PAM Unlock Latency (historical v0.6.1 run, sudo, 3277:0096 @ 15.0 fps = 66.7 ms/frame)
+Stock v0.5.3 (historical baseline) |████████████████████████████████████████| ~830 ms (65 threads, 4.56 GiB VSZ)
+Stock v0.6.1 (with 5 merged PRs)   |██████████████████████████░░░░░░░░░░░░░░| 537.3 ms
+Gaze Turbo (default 2-frame strobe)|████████████████████░░░░░░░░░░░░░░░░░░░░| 415.5 ms (-23% vs v0.6.1)
+Gaze Turbo (--single-frame-strobe) |████████████████░░░░░░░░░░░░░░░░░░░░░░░░| 325.0 ms (-40% vs v0.6.1; ~296 ms is UVC boot + 1-frame strobe floor)
 ```
-Gaze - Facial authentication for Linux
-Copyright (C) 2026 Gundu Labs <maintainers@gundulabs.com>
 
-This program is free software: you can redistribute it and/or modify it under
-the terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version.
+---
 
-This program is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
-PARTICULAR PURPOSE. See the GNU General Public License for more details.
+## Upstream Track Record & Fork-Only Delta
 
-You should have received a copy of the GNU General Public License along with
-this program. If not, see <https://www.gnu.org/licenses/>.
+### Merged Upstream into `GunduLabs/gaze` (5 PRs)
+
+| PR | Optimization | Shipped In |
+| --- | --- | --- |
+| [#1099](https://github.com/GunduLabs/gaze/pull/1099) | Lazy-load unused RGB/MiniFASNet sessions & shared 4-thread ORT pool | `v0.6.0` |
+| [#1100](https://github.com/GunduLabs/gaze/pull/1100) | Skip `BGR2RGB` on monochrome IR & reuse detector/recognizer scratch tensors | `v0.6.0` |
+| [#1101](https://github.com/GunduLabs/gaze/pull/1101) | Zero-probe `/dev/v4l/by-path` PipeWire resolution & parallel D-Bus checks | `v0.6.0` |
+| [#1102](https://github.com/GunduLabs/gaze/pull/1102) | Direct Linux V4L2 `mmap` `GREY` backend & zero-alloc raw-luma dark gate | `v0.6.0` |
+| [#1119](https://github.com/GunduLabs/gaze/pull/1119) | Event-driven `PrepareForSleep(false)` IR camera wake pre-warm (`prewarm_ir_on_resume` opt-in in `v0.6.2+` / `#1162`) | `v0.6.1` |
+
+### Remaining Fork-Only Changes Over `v0.7.0`
+
+[View full diff over `GunduLabs/gaze v0.7.0` →](https://github.com/GunduLabs/gaze/compare/v0.7.0...hamza-gouda1:gaze-turbo:main)
+
+1. **Active-IR Strobe Liveness (`crates/gazed/src/liveness.rs`, `verify.rs`)**: `IrStrobeTracker` confirms physical emitter modulation (`StrobeDark` vs `Lit` delta `>= 15`), reducing eye-motion liveness to 1 pair (`STROBE_EYE_MOTION_RATIO = 0.012`), plus full-window cumulative drift across 3+ frames and structured `IR liveness:` diagnostics in `gaze test --verbose`.
+2. **Opt-In Single-Frame Strobe Mode (`crates/gazed/src/liveness.rs`, `verify.rs`)**: Enabled via `GAZE_TURBO_SINGLE_FRAME_STROBE=1` (`--single-frame-strobe`), unlocks immediately on confirmed strobe + match `>= 0.70` (including `Lit → StrobeDark` frame order), clears stale pending matches on `EmitterDark`/rotation/non-usable/non-match/duress/attention/`duress.open_confirmed()` paths, and uses a fail-closed allowlist (`"low"`, `"medium"`, `"custom"` with `ir_model = false`).
+3. **Post-`#1142` Zero-Alloc Preservation (`crates/gaze-vision/src/face.rs`, `verify.rs`)**: `IrDarkFrameGate::sample_min_lit_luma()` keeps steady dim non-strobing frames at `threshold` so zero-alloc raw-`GREY`/`NV12` dark-frame skipping stays intact alongside `#1142` dim strobe-lit support.
+4. **Verification Framing & Parallel Preflight (`crates/gaze-vision/src/face.rs`, `verify.rs`)**: Uses a `1.5%` verification edge-clip margin (`VERIFY_EDGE_MARGIN`) while keeping enrollment strict at `5.0%`, and joins `is_lid_closed` + `seat_camera_available` concurrently via `tokio::join!` inside `acquire_camera_lease`.
+5. **Drop-In Ops, USB Wake & Benchmark Harness (`scripts/install-local.sh`, `rollback-stock.sh`, `benchmark-gaze.sh`)**: Installs `/usr/local/bin/gazed` via systemd drop-in (`MALLOC_ARENA_MAX=2`, `MemoryHigh=350M`, `MemoryMax=600M`), adds boot-persistent `uvcvideo` `power/control=on` udev rules, checks `/usr/lib/gaze` and `/usr/lib64/gaze` for ORT, verifies daemon health post-restart, provides clean 1-command rollback, and bundles a reproducible benchmark script.
+
+---
+
+## Security & Compatibility
+
+- **Drop-in compatibility**: Uses upstream's `com.gundulabs.Gaze` D-Bus protocol, `/etc/gaze/config.toml`, TPM-sealed AES-256-GCM templates, `unlock_gnome_keyring` / `unlock_kwallet`, and `check_trusted_node` physical V4L2 verification without re-enrollment.
+- **Threat-model boundaries**: `IrStrobeTracker` only inspects luma modulation (`>= 15`) and eye motion; `--single-frame-strobe` trades eye-motion anti-spoofing for lower latency and assumes a physical active-IR camera threat model. For stricter threat models, use default 2-frame mode, set `[liveness] ir_model = true` or `[security] level = "high"`/`"maximum"`, and enable full-disk encryption (LUKS) for `/var/lib/gaze`.
+
+---
+
+## Install, Benchmark & Rollback
+
+Install **[upstream `GunduLabs/gaze`](https://gaze.gundulabs.com/guide/installation)** (`v0.7.0+`) first so CLI, GUI, PAM, D-Bus, and `libonnxruntime.so` are in place, then overlay `gaze-turbo`:
+
+```bash
+# Option A: Prebuilt release tarball (verify SHA256SUMS from GitHub Releases)
+tar -xzf gaze-turbo-v0.7.0-turbo.1-linux-x86_64.tar.gz
+cd gaze-turbo-v0.7.0-turbo.1-linux-x86_64
+sudo ./scripts/install-local.sh --usb-wake 3277:0096          # default 2-frame strobe
+# sudo ./scripts/install-local.sh --single-frame-strobe --usb-wake 3277:0096
+
+# Option B: Build from source
+cargo build --release --locked -p gazed
+./scripts/install-local.sh --skip-build --usb-wake 3277:0096
+
+# Optional (v0.6.2+): re-enable wake IR pre-warm in /etc/gaze/config.toml
+# [auth]
+# prewarm_ir_on_resume = true
+
+# Verify & reproduce benchmarks locally
+gaze doctor --verbose
+./scripts/benchmark-gaze.sh --label my-ir-cam --runs 10 --usb-id 3277:0096
+
+# Revert cleanly to stock /usr/bin/gazed (removes drop-in override and USB wake udev rule)
+./scripts/rollback-stock.sh
 ```
 
-Contributions are accepted under the same license.
+> [!NOTE]
+> When building the full workspace from source (`gaze-cli`, `gaze-gui`, `pam-gaze`), always build `gazed` separately from the client crates (or use `just build-rust`) so ONNX Runtime is never linked into `pam_gaze.so` (see [`Justfile`](Justfile)).
+
+---
+
+## Upstream Documentation & License
+
+- **Upstream Documentation**: [gaze.gundulabs.com](https://gaze.gundulabs.com) · [Installation](https://gaze.gundulabs.com/guide/installation) · [Configuration](https://gaze.gundulabs.com/guide/configuration) · [PAM](https://gaze.gundulabs.com/guide/pam) · [Upstream README (`v0.7.0`)](https://github.com/GunduLabs/gaze/tree/v0.7.0#readme)
+- **License**: Free software under [`GPL-3.0-or-later`](LICENSE). Copyright © 2026 Gundu Labs and contributors (fork additions © 2026 Hamza Gouda).
