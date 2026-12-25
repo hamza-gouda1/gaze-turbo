@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
+// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub use crate::camera::frame_mean_luma;
@@ -46,18 +47,31 @@ fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-/// Returns true when a square-padded detector box comes within 5% of the image edge.
-fn bbox_is_clipped(bbox: (f32, f32, f32, f32), frame_w: f32, frame_h: f32) -> bool {
-    const EDGE_MARGIN: f32 = 0.05;
+const ENROLL_EDGE_MARGIN: f32 = 0.05;
+const VERIFY_EDGE_MARGIN: f32 = 0.015;
+
+/// Returns true when a square-padded detector box comes within `edge_margin` of the image edge.
+fn bbox_is_clipped_with_margin(
+    bbox: (f32, f32, f32, f32),
+    frame_w: f32,
+    frame_h: f32,
+    edge_margin: f32,
+) -> bool {
     let max_dim = frame_w.max(frame_h);
     let pad_x = ((max_dim - frame_w) / 2.0).floor();
     let pad_y = ((max_dim - frame_h) / 2.0).floor();
     let (x1, y1, x2, y2) = bbox;
 
-    x1 - pad_x < EDGE_MARGIN * frame_w
-        || y1 - pad_y < EDGE_MARGIN * frame_h
-        || x2 - pad_x > (1.0 - EDGE_MARGIN) * frame_w
-        || y2 - pad_y > (1.0 - EDGE_MARGIN) * frame_h
+    x1 - pad_x < edge_margin * frame_w
+        || y1 - pad_y < edge_margin * frame_h
+        || x2 - pad_x > (1.0 - edge_margin) * frame_w
+        || y2 - pad_y > (1.0 - edge_margin) * frame_h
+}
+
+/// Returns true when a square-padded detector box comes within 5% of the image edge.
+#[cfg(test)]
+fn bbox_is_clipped(bbox: (f32, f32, f32, f32), frame_w: f32, frame_h: f32) -> bool {
+    bbox_is_clipped_with_margin(bbox, frame_w, frame_h, ENROLL_EDGE_MARGIN)
 }
 
 fn geometry_status(
@@ -67,7 +81,12 @@ fn geometry_status(
     check_centering_and_proximity: bool,
     min_face_size_ratio: f32,
 ) -> Option<CaptureStatus> {
-    if bbox_is_clipped(bbox, frame_w, frame_h) {
+    let edge_margin = if check_centering_and_proximity {
+        ENROLL_EDGE_MARGIN
+    } else {
+        VERIFY_EDGE_MARGIN
+    };
+    if bbox_is_clipped_with_margin(bbox, frame_w, frame_h, edge_margin) {
         return Some(CaptureStatus::Clipped);
     }
     if !check_centering_and_proximity {
@@ -224,6 +243,22 @@ impl IrDarkFrameGate {
 
     pub fn min_lit_luma(&self) -> u8 {
         self.threshold.min(Self::STROBE_LIT_MIN_LUMA)
+    }
+
+    /// Minimum mean luma worth materializing into a BGR `Mat` on the next sample.
+    /// Uses `min_lit_luma()` once a black strobe gap (`<= STROBE_GAP_MAX_LUMA`) has been
+    /// observed, and stays at `threshold` while frames are steadily dim without strobe gaps
+    /// so non-strobing dim streams preserve zero-allocation dark-frame skipping.
+    pub fn sample_min_lit_luma(&self) -> u8 {
+        if self.strobing
+            || self
+                .previous_luma
+                .is_some_and(|prev| prev <= Self::STROBE_GAP_MAX_LUMA)
+        {
+            self.min_lit_luma()
+        } else {
+            self.threshold
+        }
     }
 
     pub fn classify(&mut self, frame: &Mat) -> IrFrameKind {
@@ -839,6 +874,18 @@ mod tests {
     }
 
     #[test]
+    fn authentication_uses_relaxed_edge_margin_while_enrollment_stays_strict() {
+        // y1 - pad_y = 95 - 80 = 15px on 480px height (3.1% margin: clears 1.5% verify bound,
+        // rejected by 5% enrollment bound).
+        let near_top = (250.0, 95.0, 390.0, 350.0);
+        assert_eq!(
+            geometry_status(near_top, 640.0, 480.0, true, 0.25),
+            Some(CaptureStatus::Clipped)
+        );
+        assert_eq!(geometry_status(near_top, 640.0, 480.0, false, 0.25), None);
+    }
+
+    #[test]
     fn poisoned_detector_style_lock_recovers_the_inner_value() {
         let value = std::sync::Arc::new(Mutex::new(1_u8));
         let poison = value.clone();
@@ -1005,6 +1052,45 @@ mod tests {
     fn the_lit_floor_never_rises_above_the_configured_threshold() {
         assert_eq!(IrDarkFrameGate::new(20).min_lit_luma(), 5);
         assert_eq!(IrDarkFrameGate::new(3).min_lit_luma(), 3);
+    }
+
+    #[test]
+    fn sample_min_lit_luma_stays_at_threshold_for_steady_dim_frames() {
+        let mut gate = IrDarkFrameGate::new(20);
+        for _ in 0..7 {
+            assert_eq!(gate.sample_min_lit_luma(), 20);
+            assert_eq!(gate.classify_luma(9), IrFrameKind::StrobeDark);
+        }
+        assert_eq!(gate.sample_min_lit_luma(), 20);
+        assert_eq!(gate.classify_luma(9), IrFrameKind::EmitterDark);
+        assert_eq!(gate.sample_min_lit_luma(), 20);
+    }
+
+    #[test]
+    fn sample_min_lit_luma_drops_immediately_after_black_strobe_gap() {
+        let mut gate = IrDarkFrameGate::new(20);
+        assert_eq!(gate.sample_min_lit_luma(), 20);
+        assert_eq!(gate.classify_luma(0), IrFrameKind::StrobeDark);
+        assert_eq!(gate.sample_min_lit_luma(), 5);
+        assert_eq!(gate.classify_luma(13), IrFrameKind::Lit);
+        assert_eq!(gate.sample_min_lit_luma(), 5);
+
+        let mut lit_first = IrDarkFrameGate::new(20);
+        assert_eq!(lit_first.sample_min_lit_luma(), 20);
+        assert_eq!(lit_first.classify_luma(14), IrFrameKind::StrobeDark);
+        assert_eq!(lit_first.sample_min_lit_luma(), 20);
+        assert_eq!(lit_first.classify_luma(0), IrFrameKind::StrobeDark);
+        assert_eq!(lit_first.sample_min_lit_luma(), 5);
+        assert_eq!(lit_first.classify_luma(13), IrFrameKind::Lit);
+        assert_eq!(lit_first.sample_min_lit_luma(), 5);
+    }
+
+    #[test]
+    fn sample_min_lit_luma_respects_low_configured_threshold() {
+        let mut gate = IrDarkFrameGate::new(3);
+        assert_eq!(gate.sample_min_lit_luma(), 3);
+        assert_eq!(gate.classify_luma(0), IrFrameKind::StrobeDark);
+        assert_eq!(gate.sample_min_lit_luma(), 3);
     }
 
     #[test]
