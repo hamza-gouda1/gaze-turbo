@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
+// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
@@ -826,12 +827,14 @@ impl AuthDaemon {
                     &mut rx,
                     Some(&mut sleeping),
                     async {
-                        if abort_if_lid_closed && Self::is_lid_closed().await {
+                        let (lid_closed, allowed) = tokio::join!(
+                            async { abort_if_lid_closed && Self::is_lid_closed().await },
+                            Self::seat_camera_available(caller_uid, target_uid),
+                        );
+                        if lid_closed {
                             warn!("Laptop lid is closed, aborting face auth");
                             return false;
                         }
-                        // Check the seat last, after all other waits.
-                        let allowed = Self::seat_camera_available(caller_uid, target_uid).await;
                         if !allowed {
                             warn!("VerifyStart: seat camera access changed before capture");
                         }
@@ -1279,6 +1282,24 @@ impl AuthDaemon {
                         let mut checker = FaceChecker::new(detector_arc, &config_clone, Spectrum::Ir, false)
                             .with_orientation(orientation_clone);
                         let mut dark_gate = IrDarkFrameGate::new(config_clone.cameras.dark_luma_threshold);
+                        let mut strobe_tracker = crate::liveness::IrStrobeTracker::default();
+                        let single_frame_strobe_requested =
+                            crate::liveness::single_frame_strobe_enabled();
+                        let single_frame_strobe = single_frame_strobe_requested
+                            && crate::liveness::single_frame_strobe_allowed(
+                                &config_clone.security.level,
+                                ir_model,
+                            );
+                        if single_frame_strobe_requested && !single_frame_strobe {
+                            let message = format!(
+                                "Single-frame IR strobe disabled under security.level='{}' (ir_model={ir_model})",
+                                config_clone.security.level
+                            );
+                            info!("{message}");
+                            let _ = tx.blocking_send(VerifyMsg::Diagnostic(message));
+                        }
+                        let mut pending_single_frame_match: Option<(f32, ndarray::Array1<f32>)> =
+                            None;
                         let mut logged_lit_luma = false;
                         let mut logged_dark_luma = false;
                         let mut landmark_seq: Vec<[(f32, f32); 5]> = Vec::new();
@@ -1289,7 +1310,7 @@ impl AuthDaemon {
 
                         while let Some(sample) = cam.next_ir_sample_interruptible(
                             &stop_clone,
-                            dark_gate.min_lit_luma(),
+                            dark_gate.sample_min_lit_luma(),
                         ) {
                             if stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
@@ -1301,6 +1322,7 @@ impl AuthDaemon {
                                 IrSample::Dark { luma } => (luma, None),
                             };
                             let frame_kind = dark_gate.classify_luma(luma);
+                            strobe_tracker.observe(frame_kind, luma);
                             debug!(
                                 mean_luma = luma,
                                 threshold = config_clone.cameras.dark_luma_threshold,
@@ -1322,9 +1344,42 @@ impl AuthDaemon {
                                         None => continue,
                                     }
                                 }
-                                // A gap between emitter strobes, not a fault, so drop it silently.
-                                IrFrameKind::StrobeDark => continue,
+                                // A gap between emitter strobes, not a fault. If opt-in single-frame
+                                // strobe mode already matched a high-similarity Lit frame and this
+                                // dark frame confirms physical emitter modulation, unlock immediately
+                                // instead of waiting for another Lit cycle.
+                                IrFrameKind::StrobeDark => {
+                                    if let Some((sim, embedding)) =
+                                        pending_single_frame_match.take()
+                                    {
+                                        if crate::liveness::strobe_single_frame_passes(
+                                            single_frame_strobe,
+                                            &strobe_tracker,
+                                            sim,
+                                        ) {
+                                            let delta = strobe_tracker.luma_delta().unwrap_or(0);
+                                            debug!(
+                                                strobe_confirmed =
+                                                    strobe_tracker.strobe_confirmed(),
+                                                strobe_delta = delta,
+                                                best_sim = sim,
+                                                "Single-frame IR strobe confirmed on following StrobeDark frame"
+                                            );
+                                            let _ = tx.blocking_send(VerifyMsg::Diagnostic(format!(
+                                                "IR liveness: mode=single-frame-strobe, strobe_confirmed=true, strobe_delta={delta}, sim={sim:.4}"
+                                            )));
+                                            let _ = tx.blocking_send(VerifyMsg::Success(
+                                                Spectrum::Ir,
+                                                embedding,
+                                            ));
+                                            return;
+                                        }
+                                        pending_single_frame_match = Some((sim, embedding));
+                                    }
+                                    continue;
+                                }
                                 IrFrameKind::EmitterDark => {
+                                    pending_single_frame_match = None;
                                     if !logged_dark_luma {
                                         let message = format!(
                                             "IR stream remains dark after emitter warmup: mean_luma={luma}"
@@ -1353,13 +1408,16 @@ impl AuthDaemon {
                             };
                             if checker.take_rotation_changed() {
                                 landmark_seq.clear();
+                                pending_single_frame_match = None;
                             }
                             debug!("Processed IR frame: status={:?}, embedding_extracted={}", status, embed_opt.is_some());
 
                             let latest_embed = embed_opt.as_ref().map(|d| d.embedding.clone());
                             let status_sent = tx.try_send(VerifyMsg::Status(Spectrum::Ir, status, latest_embed, cam.fps())).is_ok();
 
-                            if status == CaptureStatus::Usable && let Some(data) = embed_opt {
+                            if status != CaptureStatus::Usable {
+                                pending_single_frame_match = None;
+                            } else if let Some(data) = embed_opt {
                                 let threshold = ir_threshold;
                                 let db = db_arc.blocking_lock();
                                 let scores = match db.match_faces(&username_clone, &data.embedding, threshold, Spectrum::Ir) {
@@ -1373,8 +1431,12 @@ impl AuthDaemon {
 
                                 debug!("IR match scores: {:?}", scores);
 
-                                let matched = scores.iter().any(|(_, _, _, passed, _)| *passed);
-                                if matched {
+                                let best_matched_sim = scores
+                                    .iter()
+                                    .filter(|(_, _, _, passed, _)| *passed)
+                                    .map(|(_, sim, _, _, _)| *sim)
+                                    .max_by(f32::total_cmp);
+                                if let Some(best_sim) = best_matched_sim {
                                     let mut eye_probabilities = None;
                                     if duress_enabled {
                                         let probabilities = match eye_closed_probabilities(&eye_state_arc, &data) {
@@ -1391,6 +1453,7 @@ impl AuthDaemon {
                                             return;
                                         }
                                         if closed {
+                                            pending_single_frame_match = None;
                                             attention.observe(false);
                                             if status_sent {
                                                 let _ = tx.blocking_send(VerifyMsg::DuressHeld(Spectrum::Ir, cam.fps()));
@@ -1414,21 +1477,33 @@ impl AuthDaemon {
                                             let _ = tx.blocking_send(VerifyMsg::AttentionBlocked(Spectrum::Ir, blocked));
                                         }
                                         if !passed {
+                                            pending_single_frame_match = None;
                                             continue;
                                         }
                                     }
 
                                     if duress_enabled && !duress.open_confirmed() {
+                                        pending_single_frame_match = None;
                                         continue;
                                     }
 
                                     let mut liveness_passed = true;
+                                    let mut liveness_mode = "disabled";
                                     if liveness_enabled {
                                         if let Some(eyes) = eyes_from_kpss(&data.kpss) {
                                             landmark_seq.push(eyes);
                                         }
-                                        let motion = crate::liveness::eye_motion_is_live(&landmark_seq, None);
+                                        let motion_threshold = if ir_model {
+                                            None
+                                        } else {
+                                            strobe_tracker.motion_ratio_threshold()
+                                        };
+                                        let motion = crate::liveness::eye_motion_is_live(
+                                            &landmark_seq,
+                                            motion_threshold,
+                                        );
                                         if ir_model {
+                                            liveness_mode = "ir-model";
                                             let liveness_face = match crop_ir_liveness_face(&data) {
                                                 Ok(face) => face,
                                                 Err(e) => {
@@ -1460,13 +1535,41 @@ impl AuthDaemon {
                                                 &motion,
                                             );
                                         } else {
-                                            liveness_passed = crate::liveness::motion_confirms_live(
-                                                &motion,
-                                                crate::liveness::MIN_MOTION_PAIRS,
-                                            );
+                                            let min_pairs = strobe_tracker.required_motion_pairs();
+                                            let single_frame_passed =
+                                                crate::liveness::strobe_single_frame_passes(
+                                                    single_frame_strobe,
+                                                    &strobe_tracker,
+                                                    best_sim,
+                                                );
+                                            liveness_mode = if single_frame_passed {
+                                                "single-frame-strobe"
+                                            } else if strobe_tracker.strobe_confirmed() {
+                                                "strobe-1pair"
+                                            } else {
+                                                "motion-2pair"
+                                            };
+                                            liveness_passed = single_frame_passed
+                                                || crate::liveness::motion_confirms_live(
+                                                    &motion,
+                                                    min_pairs,
+                                                );
+                                            if !liveness_passed
+                                                && single_frame_strobe
+                                                && !strobe_tracker.strobe_confirmed()
+                                                && best_sim.is_finite()
+                                                && best_sim
+                                                    >= crate::liveness::SINGLE_FRAME_STROBE_MIN_SIM
+                                            {
+                                                pending_single_frame_match =
+                                                    Some((best_sim, data.embedding.clone()));
+                                            }
                                         }
 
                                         debug!(
+                                            strobe_confirmed = strobe_tracker.strobe_confirmed(),
+                                            strobe_delta = ?strobe_tracker.luma_delta(),
+                                            single_frame_strobe,
                                             "Liveness checked (IR): scores={:?}, motion={:?}, overall={}",
                                             ir_live_scores,
                                             motion,
@@ -1475,9 +1578,20 @@ impl AuthDaemon {
                                     }
 
                                     if liveness_passed {
+                                        if liveness_enabled {
+                                            let delta = strobe_tracker
+                                                .luma_delta()
+                                                .map_or_else(|| "none".to_string(), |d| d.to_string());
+                                            let _ = tx.blocking_send(VerifyMsg::Diagnostic(format!(
+                                                "IR liveness: mode={liveness_mode}, strobe_confirmed={}, strobe_delta={delta}, sim={best_sim:.4}",
+                                                strobe_tracker.strobe_confirmed(),
+                                            )));
+                                        }
                                         let _ = tx.blocking_send(VerifyMsg::Success(Spectrum::Ir, data.embedding));
                                         return;
                                     }
+                                } else {
+                                    pending_single_frame_match = None;
                                 }
                             }
                         }

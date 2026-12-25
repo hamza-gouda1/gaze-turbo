@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
+// SPDX-FileCopyrightText: 2026 Hamza Gouda
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use image::imageops::{FilterType, crop_imm, resize};
@@ -318,6 +319,12 @@ pub fn crop_face(
 }
 
 pub const MIN_EYE_MOTION_RATIO: f32 = 0.02;
+pub const STROBE_EYE_MOTION_RATIO: f32 = 0.012;
+pub const MIN_MOTION_PAIRS: usize = 2;
+pub const STROBE_MIN_MOTION_PAIRS: usize = 1;
+pub const MIN_STROBE_LUMA_DELTA: u8 = 15;
+pub const SINGLE_FRAME_STROBE_MIN_SIM: f32 = 0.70;
+pub const SINGLE_FRAME_STROBE_ENV: &str = "GAZE_TURBO_SINGLE_FRAME_STROBE";
 
 #[derive(Debug, Clone)]
 pub struct EyeMotion {
@@ -325,6 +332,91 @@ pub struct EyeMotion {
     #[allow(dead_code)]
     pub motion_ratio: f32,
     pub pairs: usize,
+}
+
+/// Tracks active-IR emitter strobe modulation (`StrobeDark` vs `Lit`) to verify live
+/// physical illumination reflectance before reducing the required eye-motion frame pairs.
+#[derive(Debug, Default, Clone)]
+pub struct IrStrobeTracker {
+    min_dark_luma: Option<u8>,
+    max_lit_luma: Option<u8>,
+}
+
+impl IrStrobeTracker {
+    pub fn observe(&mut self, kind: gaze_vision::face::IrFrameKind, luma: u8) {
+        match kind {
+            gaze_vision::face::IrFrameKind::StrobeDark => {
+                self.min_dark_luma = Some(self.min_dark_luma.map_or(luma, |prev| prev.min(luma)));
+            }
+            gaze_vision::face::IrFrameKind::Lit => {
+                self.max_lit_luma = Some(self.max_lit_luma.map_or(luma, |prev| prev.max(luma)));
+            }
+            gaze_vision::face::IrFrameKind::EmitterDark => {}
+        }
+    }
+
+    pub fn luma_delta(&self) -> Option<u8> {
+        Some(self.max_lit_luma?.saturating_sub(self.min_dark_luma?))
+    }
+
+    pub fn strobe_confirmed(&self) -> bool {
+        self.luma_delta()
+            .is_some_and(|delta| delta >= MIN_STROBE_LUMA_DELTA)
+    }
+
+    pub fn required_motion_pairs(&self) -> usize {
+        if self.strobe_confirmed() {
+            STROBE_MIN_MOTION_PAIRS
+        } else {
+            MIN_MOTION_PAIRS
+        }
+    }
+
+    pub fn motion_ratio_threshold(&self) -> Option<f32> {
+        self.strobe_confirmed().then_some(STROBE_EYE_MOTION_RATIO)
+    }
+}
+
+pub fn parse_single_frame_strobe_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+pub fn single_frame_strobe_enabled() -> bool {
+    parse_single_frame_strobe_flag(std::env::var(SINGLE_FRAME_STROBE_ENV).ok().as_deref())
+}
+
+/// Single-frame strobe mode is allowed only when the IR anti-spoof model is
+/// inactive and `[security] level` is `"low"`, `"medium"`, or `"custom"`
+/// (failing closed on `"high"`, `"maximum"`, or unknown level names).
+pub fn single_frame_strobe_allowed(security_level: &str, ir_model: bool) -> bool {
+    !ir_model
+        && matches!(
+            security_level.trim().to_ascii_lowercase().as_str(),
+            "low" | "medium" | "custom"
+        )
+}
+
+pub fn strobe_single_frame_passes(
+    enabled: bool,
+    strobe: &IrStrobeTracker,
+    best_matched_sim: f32,
+) -> bool {
+    enabled
+        && strobe.strobe_confirmed()
+        && best_matched_sim.is_finite()
+        && best_matched_sim >= SINGLE_FRAME_STROBE_MIN_SIM
+}
+
+fn eye_pair_motion_ratio(a: &[(f32, f32); 5], b: &[(f32, f32); 5]) -> Option<f32> {
+    let dist = |p: (f32, f32), q: (f32, f32)| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+    let motion = (dist(a[0], b[0]) + dist(a[1], b[1])) / 2.0;
+    let ipd = (dist(a[0], a[1]) + dist(b[0], b[1])) / 2.0;
+    (ipd > f32::EPSILON).then(|| motion / ipd)
 }
 
 pub fn eye_motion_is_live(landmarks: &[[(f32, f32); 5]], min_ratio: Option<f32>) -> EyeMotion {
@@ -342,23 +434,25 @@ pub fn eye_motion_is_live(landmarks: &[[(f32, f32); 5]], min_ratio: Option<f32>)
         return neutral;
     }
 
-    let dist = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
-
     // Divide displacement by eye separation to make it independent of face size. Keep the
-    // strongest pair so later still frames cannot erase motion already seen in this window.
-    let (pairs, motion_ratio) = landmarks
+    // strongest consecutive displacement plus full-window net drift so gentle monotonic motion
+    // is not discarded when individual frame steps sit just below threshold.
+    let (pairs, mut motion_ratio) = landmarks
         .windows(2)
-        .filter_map(|pair| {
-            let motion = (dist(pair[0][0], pair[1][0]) + dist(pair[0][1], pair[1][1])) / 2.0;
-            let ipd = (dist(pair[0][0], pair[0][1]) + dist(pair[1][0], pair[1][1])) / 2.0;
-            (ipd > f32::EPSILON).then(|| motion / ipd)
-        })
+        .filter_map(|pair| eye_pair_motion_ratio(&pair[0], &pair[1]))
         .fold((0, 0.0_f32), |(pairs, max_ratio), ratio| {
             (pairs + 1, max_ratio.max(ratio))
         });
 
     if pairs == 0 {
         return neutral;
+    }
+
+    if landmarks.len() >= 3
+        && let Some(span_ratio) =
+            eye_pair_motion_ratio(&landmarks[0], &landmarks[landmarks.len() - 1])
+    {
+        motion_ratio = motion_ratio.max(span_ratio);
     }
 
     EyeMotion {
@@ -371,8 +465,6 @@ pub fn eye_motion_is_live(landmarks: &[[(f32, f32); 5]], min_ratio: Option<f32>)
 pub fn confirmed_static(motion: &EyeMotion) -> bool {
     motion.pairs >= MIN_MOTION_PAIRS && !motion.live
 }
-
-pub const MIN_MOTION_PAIRS: usize = 2;
 
 pub fn motion_confirms_live(motion: &EyeMotion, min_pairs: usize) -> bool {
     motion.pairs >= min_pairs && motion.live
@@ -718,5 +810,183 @@ mod tests {
         ];
         assert!(!eye_motion_is_live(&seq, Some(5.0)).live);
         assert!(eye_motion_is_live(&seq, Some(0.01)).live);
+    }
+
+    #[test]
+    fn gradual_drift_across_frames_reads_as_live() {
+        // Each step is 0.5px on IPD=40 (0.0125 < 0.02), while net 2-step drift is 1.0px (0.025 >= 0.02).
+        let seq = vec![
+            eyes((100.0, 50.0), (140.0, 50.0)),
+            eyes((100.5, 50.0), (140.5, 50.0)),
+            eyes((101.0, 50.0), (141.0, 50.0)),
+        ];
+        let motion = eye_motion_is_live(&seq, None);
+        assert!(motion.live);
+        assert!(motion_confirms_live(&motion, MIN_MOTION_PAIRS));
+    }
+
+    #[test]
+    fn ir_strobe_tracker_requires_both_dark_and_lit_frames_with_sufficient_delta() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        assert!(!tracker.strobe_confirmed());
+        assert_eq!(tracker.required_motion_pairs(), MIN_MOTION_PAIRS);
+
+        // Non-strobing camera (only Lit frames) stays at MIN_MOTION_PAIRS.
+        tracker.observe(IrFrameKind::Lit, 120);
+        assert!(!tracker.strobe_confirmed());
+        assert_eq!(tracker.required_motion_pairs(), MIN_MOTION_PAIRS);
+
+        // Insufficient strobe contrast also stays strict.
+        let mut weak = IrStrobeTracker::default();
+        weak.observe(IrFrameKind::StrobeDark, 2);
+        weak.observe(IrFrameKind::Lit, 10);
+        assert_eq!(weak.luma_delta(), Some(8));
+        assert!(!weak.strobe_confirmed());
+        assert_eq!(weak.required_motion_pairs(), MIN_MOTION_PAIRS);
+
+        // Confirmed hardware strobe modulation drops required pairs to 1.
+        tracker.observe(IrFrameKind::StrobeDark, 0);
+        assert_eq!(tracker.luma_delta(), Some(120));
+        assert!(tracker.strobe_confirmed());
+        assert_eq!(tracker.required_motion_pairs(), STROBE_MIN_MOTION_PAIRS);
+    }
+
+    #[test]
+    fn ir_strobe_liveness_accepts_two_moving_frames_and_rejects_static_spoofs() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        tracker.observe(IrFrameKind::StrobeDark, 0);
+        tracker.observe(IrFrameKind::Lit, 65);
+        assert_eq!(tracker.required_motion_pairs(), 1);
+
+        let moving_two = eye_motion_is_live(
+            &[
+                eyes((100.0, 50.0), (140.0, 50.0)),
+                eyes((101.2, 50.8), (141.0, 50.6)),
+            ],
+            None,
+        );
+        assert!(motion_confirms_live(
+            &moving_two,
+            tracker.required_motion_pairs()
+        ));
+
+        let still_two = eye_motion_is_live(
+            &[
+                eyes((100.0, 50.0), (140.0, 50.0)),
+                eyes((100.0, 50.0), (140.0, 50.0)),
+            ],
+            None,
+        );
+        assert!(!motion_confirms_live(
+            &still_two,
+            tracker.required_motion_pairs()
+        ));
+    }
+
+    #[test]
+    fn ir_strobe_tracker_lowers_motion_threshold_only_after_strobe_confirmation() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        assert_eq!(tracker.motion_ratio_threshold(), None);
+
+        tracker.observe(IrFrameKind::StrobeDark, 0);
+        tracker.observe(IrFrameKind::Lit, 50);
+        assert_eq!(
+            tracker.motion_ratio_threshold(),
+            Some(STROBE_EYE_MOTION_RATIO)
+        );
+
+        // 0.6px shift on IPD=40 is 0.015: fails 0.02 default, passes 0.012 strobe threshold.
+        let subtle = eye_motion_is_live(
+            &[
+                eyes((100.0, 50.0), (140.0, 50.0)),
+                eyes((100.6, 50.0), (140.6, 50.0)),
+            ],
+            tracker.motion_ratio_threshold(),
+        );
+        assert!(motion_confirms_live(
+            &subtle,
+            tracker.required_motion_pairs()
+        ));
+    }
+
+    #[test]
+    fn single_frame_strobe_flag_defaults_off_and_parses_truthy_values() {
+        assert!(!parse_single_frame_strobe_flag(None));
+        assert!(!parse_single_frame_strobe_flag(Some("")));
+        assert!(!parse_single_frame_strobe_flag(Some("0")));
+        assert!(!parse_single_frame_strobe_flag(Some("false")));
+        assert!(parse_single_frame_strobe_flag(Some("1")));
+        assert!(parse_single_frame_strobe_flag(Some(" true ")));
+        assert!(parse_single_frame_strobe_flag(Some("YES")));
+        assert!(parse_single_frame_strobe_flag(Some("on")));
+    }
+
+    #[test]
+    fn strobe_single_frame_requires_opt_in_confirmed_strobe_and_high_similarity() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut confirmed = IrStrobeTracker::default();
+        confirmed.observe(IrFrameKind::StrobeDark, 0);
+        confirmed.observe(IrFrameKind::Lit, 70);
+
+        let unconfirmed = IrStrobeTracker::default();
+
+        assert!(!strobe_single_frame_passes(false, &confirmed, 0.85));
+        assert!(!strobe_single_frame_passes(true, &unconfirmed, 0.85));
+        assert!(!strobe_single_frame_passes(true, &confirmed, 0.65));
+        assert!(!strobe_single_frame_passes(true, &confirmed, f32::NAN));
+        assert!(strobe_single_frame_passes(true, &confirmed, 0.72));
+    }
+
+    #[test]
+    fn strobe_single_frame_confirms_when_lit_precedes_strobe_dark() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        tracker.observe(IrFrameKind::Lit, 76);
+        assert!(!strobe_single_frame_passes(true, &tracker, 0.82));
+
+        tracker.observe(IrFrameKind::StrobeDark, 0);
+        assert!(strobe_single_frame_passes(true, &tracker, 0.82));
+        assert!(!strobe_single_frame_passes(false, &tracker, 0.82));
+        assert!(!strobe_single_frame_passes(true, &tracker, 0.65));
+    }
+
+    #[test]
+    fn single_frame_strobe_allowed_blocks_high_maximum_and_ir_model() {
+        assert!(single_frame_strobe_allowed("low", false));
+        assert!(single_frame_strobe_allowed("medium", false));
+        assert!(single_frame_strobe_allowed(" MEDIUM ", false));
+        assert!(single_frame_strobe_allowed("custom", false));
+
+        assert!(!single_frame_strobe_allowed("high", false));
+        assert!(!single_frame_strobe_allowed("HIGH", false));
+        assert!(!single_frame_strobe_allowed("maximum", false));
+        assert!(!single_frame_strobe_allowed("", false));
+        assert!(!single_frame_strobe_allowed("unknown", false));
+        assert!(!single_frame_strobe_allowed("medium", true));
+    }
+
+    #[test]
+    fn dim_strobe_frames_below_delta_15_keep_strict_motion_liveness() {
+        use gaze_vision::face::IrFrameKind;
+
+        let mut tracker = IrStrobeTracker::default();
+        for lit in [7, 11, 14] {
+            tracker.observe(IrFrameKind::StrobeDark, 0);
+            tracker.observe(IrFrameKind::Lit, lit);
+        }
+
+        assert_eq!(tracker.luma_delta(), Some(14));
+        assert!(!tracker.strobe_confirmed());
+        assert_eq!(tracker.required_motion_pairs(), MIN_MOTION_PAIRS);
+        assert_eq!(tracker.motion_ratio_threshold(), None);
+        assert!(!strobe_single_frame_passes(true, &tracker, 0.90));
     }
 }
