@@ -46,25 +46,36 @@ Verified on **2026-12-25** on branch `rebase/upstream-v0.7.0` (based on `GunduLa
 
 ---
 
-### Live On-Hardware `v0.7.0` Benchmark (FX608JHR, 2026-12-26)
+## Measured Benchmarks
 
-Measured **2026-12-26** on **ASUS TUF Gaming F16 FX608JHR** (`i7-14650HX`, `640×360 GREY @ 15.0 fps` IR camera `3277:0096`, `USB power/control = on`, `XDG_CACHE_HOME=/var/cache/gaze`, `MALLOC_ARENA_MAX=2`, `GAZE_TURBO_SINGLE_FRAME_STROBE=1`, binary `/usr/local/bin/gazed` `sha256:4e5c396b6ea6`, rebased on `GunduLabs/gaze v0.7.0`):
+### Live 3-Way On-Hardware A/B (`v0.7.0`, FX608JHR, 2027-01-01)
 
-| Metric | Gaze Turbo `v0.7.0` (`--single-frame-strobe`) |
-| --- | --- |
-| **Warm CLI (`N=10`)** | **10/10 pass** · `min` `323 ms` · **`p50` `324.0 ms`** · `p95`/`max` `1618 ms` · `mean` `487.7 ms` |
-| **Cgroup Memory (`current` / `peak`)** | **`74.0 MB` / `74.1 MB`** *(vs `141.9 MB` / `142.1 MB` on the pre-upgrade `v0.6.1` single-frame run)* |
-| **Daemon Memory (`RSS` / `VSZ` / `Swap`)** | `102.5 MiB` / **`269.7 MiB`** / `0 B` (`10` threads) |
-| **Liveness Diagnostic Sample** | `mode=single-frame-strobe, strobe_confirmed=true, strobe_delta=70, sim=0.8151` |
+Measured **2027-01-01** on **ASUS TUF Gaming F16 FX608JHR** (`i7-14650HX`, Linux `7.0.13-3-liquorix-amd64`, `640×360 GREY @ 15.0 fps` IR camera `3277:0096`, `liveness.enabled = true`, `ir_model = false`, `security.level = "medium"`, `encrypt_templates = true`, `unlock_gnome_keyring = true`, `duress.enabled = false`, `USB power/control = on` across all 3 runs). Each configuration was freshly restarted (`rollback-stock.sh` / `install-local.sh`), warmed with 1 `gaze test --verbose`, then measured with `./scripts/benchmark-gaze.sh --runs 10 --pam-runs 5 --delay 1.5 --usb-id 3277:0096` (stock `/usr/bin/gazed` `sha256:2a42c1dbf76d` vs overlay `/usr/local/bin/gazed` `sha256:4e5c396b6ea6` with `MALLOC_ARENA_MAX=2`):
 
----
+| Metric | Stock `GunduLabs/gaze v0.7.0` | Gaze Turbo `v0.7.0` (Default 2-Frame Strobe) | Gaze Turbo `v0.7.0` (`--single-frame-strobe`) |
+| --- | --- | --- | --- |
+| **Warm CLI (`gaze test --verbose`, `N=10`)** | 9/10 pass · `p50` **537 ms** (`533–3651 ms`, `p95` 3651 ms, mean 941.3 ms; 1 liveness timeout) | 10/10 pass · `p50` **468.0 ms** (`401–806 ms`, `p95` 806 ms, mean 495.6 ms) | 10/10 pass · `p50` **323.0 ms** (`321–327 ms`, `p95` 327 ms, mean 323.5 ms) |
+| **Real PAM (`sudo -k && sudo true`, `N=5`)** | 5/5 pass · `p50` **806.7 ms** (`539.3–2166.4 ms`, `p95` 2166.4 ms, mean 999.7 ms) | 5/5 pass · `p50` **406.3 ms** (`404.0–1350.2 ms`, `p95` 1350.2 ms, mean 595.0 ms) | 5/5 pass · `p50` **327.1 ms** (`323.7–335.1 ms`, `p95` 335.1 ms, mean 328.0 ms) |
+| **Daemon Virtual Memory (`VSZ`)** | `1037.6 MiB` | **`269.7 MiB`** *(-74%)* | **`285.7 MiB`** *(-72.5%)* |
+| **Cgroup Memory (`current` / `peak`)** | `84.8 MB` / `94.8 MB` | `84.9 MB` / **`87.1 MB`** *(-8% peak)* | **`66.5 MB` / `68.0 MB`** *(-28% peak)* |
+| **RSS / Threads (`NLWP`) / Swap** | `103.9 MiB` / `10` / `0 B` | `102.1 MiB` / `10` / `0 B` | `100.9 MiB` / `10` / `0 B` |
+| **Liveness Diagnostic Sample** | Upstream 2-pair `0.02` | `mode=strobe-1pair, strobe_delta=44, sim=0.7349` | `mode=single-frame-strobe, strobe_delta=47, sim=0.8080` |
 
-## Verified Post-`v0.6.1` Benchmarks (Historical Reference)
+```text
+Median Real PAM Unlock Latency (v0.7.0, sudo N=5, 3277:0096 @ 15.0 fps = 66.7 ms/frame)
+Stock v0.5.3 (historical baseline) |████████████████████████████████████████| ~830 ms (65 threads, 4.56 GiB VSZ)
+Stock v0.7.0 (2-pair 0.02 liveness)|███████████████████████████████████████░| 806.7 ms (fast-case floor 539.3 ms; mean 999.7 ms)
+Gaze Turbo (default 2-frame strobe)|████████████████████░░░░░░░░░░░░░░░░░░░░| 406.3 ms (-50% vs p50, -25% vs floor)
+Gaze Turbo (--single-frame-strobe) |████████████████░░░░░░░░░░░░░░░░░░░░░░░░| 327.1 ms (-59% vs p50, -39% vs floor; 323.7–335.1 ms)
+```
 
 > [!NOTE]
-> The 3-way stock vs default vs single-frame PAM comparison below was measured on **2026-12-07** on **`GunduLabs/gaze v0.6.1`** (`e075276`) and is retained as historical reference until a full 3-way A/B PAM run is repeated on `v0.7.0`.
+> Stock `v0.7.0`'s fast-case floor (`533–539 ms`) matches `v0.6.1`, but holding still under upstream's strict 2-pair `>= 0.02` eye-motion requirement caused 1 CLI liveness timeout (9/10 pass) and multi-second tail spikes (`3651 ms` CLI, `2166.4 ms` PAM). Daemon-side `Claimed→Released` durations from `journalctl -u gazed` across all 15 `sudo` runs confirm the same ordering (`p50` `784.0 ms` stock vs `382.9 ms` 2-frame vs `302.6 ms` 1-frame; ~23–25 ms below `sudo` wall time).
 
-Measured **2026-12-07** on **ASUS TUF Gaming F16 FX608JHR** (`i7-14650HX`, `640×360 GREY @ 15.0 fps` IR camera `3277:0096`, `liveness.enabled = true`, `ir_model = false`, `security.level = "medium"`, `encrypt_templates = true`, `unlock_gnome_keyring = true`, `USB power/control = on` across all 3 runs):
+<details>
+<summary>Historical <code>v0.6.1</code> 3-way reference (FX608JHR, 2026-12-07, <code>N=3</code> PAM)</summary>
+
+Measured **2026-12-07** on **ASUS TUF Gaming F16 FX608JHR** (`GunduLabs/gaze v0.6.1`, `e075276`, `USB power/control = on` across all 3 runs):
 
 | Metric | Stock `GunduLabs/gaze v0.6.1` | Gaze Turbo (Default 2-Frame Strobe) | Gaze Turbo (`--single-frame-strobe`) |
 | --- | --- | --- | --- |
@@ -75,13 +86,7 @@ Measured **2026-12-07** on **ASUS TUF Gaming F16 FX608JHR** (`i7-14650HX`, `640�
 | **RSS / Threads (`NLWP`) / Swap** | `102.6 MiB` / `9` / `0 B` | `102.1 MiB` / `9` / `0 B` | `100.7 MiB` / `9` / `0 B` |
 | **Liveness Diagnostic Sample** | Upstream 2-pair `0.02` | `mode=strobe-1pair, strobe_delta=133` | `mode=single-frame-strobe, strobe_delta=127` |
 
-```text
-Median Real PAM Unlock Latency (historical v0.6.1 run, sudo, 3277:0096 @ 15.0 fps = 66.7 ms/frame)
-Stock v0.5.3 (historical baseline) |████████████████████████████████████████| ~830 ms (65 threads, 4.56 GiB VSZ)
-Stock v0.6.1 (with 5 merged PRs)   |██████████████████████████░░░░░░░░░░░░░░| 537.3 ms
-Gaze Turbo (default 2-frame strobe)|████████████████████░░░░░░░░░░░░░░░░░░░░| 415.5 ms (-23% vs v0.6.1)
-Gaze Turbo (--single-frame-strobe) |████████████████░░░░░░░░░░░░░░░░░░░░░░░░| 325.0 ms (-40% vs v0.6.1; ~296 ms is UVC boot + 1-frame strobe floor)
-```
+</details>
 
 ---
 
